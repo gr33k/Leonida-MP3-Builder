@@ -2,6 +2,7 @@
 """Build and optionally FTP-upload Leonida Player song folders."""
 
 import ftplib
+import difflib
 import json
 import os
 import re
@@ -152,7 +153,7 @@ class App(tk.Tk):
         ttk.Entry(edit, textvariable=self.cover_var, state="readonly").grid(row=0, column=5, sticky="ew", padx=4)
         ttk.Button(edit, text="Choose…", command=self.choose_cover).grid(row=0, column=6, padx=4)
         ttk.Button(edit, text="Find cover online", command=self.fetch_cover).grid(row=0, column=7, padx=4)
-        ttk.Button(edit, text="Clear", command=self.clear_cover).grid(row=0, column=8, padx=4)
+        ttk.Button(edit, text="Remove cover", command=self.clear_cover).grid(row=0, column=8, padx=4)
         edit.columnconfigure(1, weight=1)
         edit.columnconfigure(3, weight=1)
         edit.columnconfigure(5, weight=2)
@@ -271,10 +272,19 @@ class App(tk.Tk):
     def clear_cover(self):
         i = self.current()
         if i is not None:
+            if not self.songs[i].get("cover"):
+                self.status.set("This song has no cover assigned.")
+                return
+            if not messagebox.askyesno(
+                    "Remove cover",
+                    "Remove this song's cover?\n\nThe original image file will not be deleted. "
+                    "Build + Upload will remove the generated/PS5 cover (unless Only upload new songs is enabled).",
+                    parent=self):
+                return
             self.songs[i]["cover"] = ""
             self.cover_var.set("")
             self.table.set(str(i), "cover", "—")
-            self.status.set(f"Cleared cover for {self.songs[i]['title']}. Build/upload to apply the change.")
+            self.status.set(f"Removed cover assignment for {self.songs[i]['title']}.")
 
     def fetch_cover(self):
         i = self.current()
@@ -284,7 +294,7 @@ class App(tk.Tk):
         self.save_edit()
         song = self.songs[i]
         try:
-            self.lookup_song(song, song["path"].stem)
+            self.lookup_song(song, self.lookup_term(song))
             self.title_var.set(song["title"])
             self.artist_var.set(song["artist"])
             self.cover_var.set(song["cover"])
@@ -296,6 +306,17 @@ class App(tk.Tk):
             messagebox.showerror("Song lookup failed", f"Could not find matching metadata:\n{e}")
 
     @staticmethod
+    def lookup_term(song):
+        path = Path(song["path"])
+        if path.name.casefold() == "song.mp3":
+            title = song.get("title", "").strip()
+            artist = song.get("artist", "").strip()
+            if title and artist:
+                return f'track:"{title}" artist:"{artist}"'
+            return title or path.stem
+        return path.stem
+
+    @staticmethod
     def lookup_song(song, filename):
         query = urllib.parse.urlencode({"q": filename})
         url = "https://api.deezer.com/search?" + query
@@ -304,7 +325,22 @@ class App(tk.Tk):
             results = json.loads(response.read().decode("utf-8")).get("data", [])
         if not results:
             raise ValueError(f"No online match for “{filename}”.")
-        match = results[0]
+        def normalized(value):
+            return re.sub(r"[^a-z0-9]+", "", value.lower())
+
+        title_query = normalized(song.get("title", ""))
+        artist_query = normalized(song.get("artist", ""))
+
+        def match_score(item):
+            title = normalized(item.get("title", ""))
+            artist = normalized(item.get("artist", {}).get("name", ""))
+            title_score = difflib.SequenceMatcher(None, title_query, title).ratio() if title_query else 0
+            artist_score = difflib.SequenceMatcher(None, artist_query, artist).ratio() if artist_query else 0
+            return 0.8 * title_score + 0.2 * artist_score
+
+        match = max(results, key=match_score)
+        if title_query and match_score(match) < 0.5:
+            raise ValueError("Online results did not closely match this song's title. Choose a cover manually.")
         title = safe_name(match.get("title", "")) or song["title"]
         artist = match.get("artist", {}).get("name", "").strip() or song["artist"]
         art_url = match.get("album", {}).get("cover_xl")
@@ -335,7 +371,7 @@ class App(tk.Tk):
             self.status.set(f"Searching {n}/{len(pending)}: {song['path'].name}")
             self.update_idletasks()
             try:
-                self.lookup_song(song, song["path"].stem)
+                self.lookup_song(song, self.lookup_term(song))
             except Exception as e:
                 failures.append(f"{song['path'].name}: {e}")
         self.refresh()
@@ -359,7 +395,7 @@ class App(tk.Tk):
                 self.status.set(f"Looking up metadata {n}/{len(self.songs)}: {song['path'].name}")
                 self.update_idletasks()
                 try:
-                    self.lookup_song(song, song["path"].stem)
+                    self.lookup_song(song, self.lookup_term(song))
                 except Exception as e:
                     failures.append(f"{song['path'].name}: {e}")
             self.refresh()
