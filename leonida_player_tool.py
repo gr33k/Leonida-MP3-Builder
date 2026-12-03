@@ -433,11 +433,13 @@ class App(tk.Tk):
             with self.ftp_login(host, user, password) as ftp:
                 remote_folders = self.remote_folders(ftp, target)
                 file_count, skipped, existing_count = self.upload_tree(
-                    ftp, root, target, host, remote_folders if self.only_new.get() else None)
-            self.status.set(f"Upload complete: {file_count} uploaded, {skipped} unchanged, {existing_count} existing songs skipped.")
+                    ftp, root, target, host, remote_folders, only_new=self.only_new.get())
+            self.status.set(
+                f"Upload complete: {file_count} uploaded, {skipped} existing files skipped; "
+                f"{existing_count} folders already existed.")
             messagebox.showinfo("Upload complete",
-                                f"Uploaded {file_count} changed/new files; skipped {skipped} unchanged files "
-                                f"and {existing_count} existing song folders.\n\n"
+                                f"Uploaded {file_count} changed/new files; skipped {skipped} existing/unchanged files. "
+                                f"{existing_count} song folders already existed.\n\n"
                                 f"From: {root}\nTo: {target} on {host}.")
         except Exception as e:
             self.status.set("FTP upload failed.")
@@ -688,15 +690,13 @@ class App(tk.Tk):
         dialog.wait_window()
         return result["action"], result["indices"]
 
-    def upload_tree(self, ftp, root, target, host, only_new_folders=None):
+    def upload_tree(self, ftp, root, target, host, remote_folders=None, only_new=False):
         # Fail loudly rather than guessing relative to a server's chroot/root.
         # This avoids accidentally creating /data/data/... on chrooted FTP servers.
         ftp.cwd(target)
         folders = [folder for folder in sorted(root.iterdir()) if folder.is_dir()]
-        original_count = len(folders)
-        if only_new_folders is not None:
-            folders = [folder for folder in folders if folder.name.casefold() not in only_new_folders]
-        existing_count = original_count - len(folders)
+        remote_folders = remote_folders or set()
+        existing_count = sum(folder.name.casefold() in remote_folders for folder in folders)
         total = sum(1 for folder in folders for file in folder.iterdir() if file.is_file())
         sent = 0
         skipped = 0
@@ -712,6 +712,13 @@ class App(tk.Tk):
             except ftplib.error_perm:
                 pass
             ftp.cwd(folder.name)
+            try:
+                remote_files = {
+                    name.rstrip("/").split("/")[-1].casefold()
+                    for name in ftp.nlst()
+                }
+            except ftplib.all_errors:
+                remote_files = None
             for file in folder.iterdir():
                 if file.is_file():
                     rel = f"{folder.name}/{file.name}"
@@ -727,8 +734,18 @@ class App(tk.Tk):
                             remote_size = None
                         else:
                             remote_size = "UNSUPPORTED"
-                    unchanged = prior == signature and (
-                        remote_size == stat.st_size or remote_size == "UNSUPPORTED")
+                    remote_exists = (file.name.casefold() in remote_files
+                                     if remote_files is not None else None)
+                    if only_new and (remote_exists is True or
+                                     (remote_exists is None and isinstance(remote_size, int))):
+                        skipped += 1
+                        continue
+                    unchanged = (
+                        remote_exists is not False
+                        and prior == signature
+                        and (remote_size == stat.st_size
+                             or (remote_size == "UNSUPPORTED" and remote_exists is True))
+                    )
                     if unchanged:
                         skipped += 1
                     else:
