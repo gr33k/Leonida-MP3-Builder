@@ -8,7 +8,8 @@ import json
 import os
 import re
 import shutil
-import struct
+import io
+import tempfile
 import sys
 import tkinter as tk
 import urllib.parse
@@ -143,38 +144,30 @@ def safe_name(value):
     return value
 
 
-def cover_dimensions(path):
-    """Return (width, height, progressive) for PNG/JPEG; reject other formats."""
-    with open(path, "rb") as f:
-        data = f.read(2 * 1024 * 1024)
-    if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24:
-        return struct.unpack(">II", data[16:24]) + (False,)
-    if not data.startswith(b"\xff\xd8"):
-        raise ValueError("Cover must be a JPG or PNG.")
-    i = 2
-    while i + 4 <= len(data):
-        if data[i] != 0xFF:
-            i += 1
-            continue
-        while i < len(data) and data[i] == 0xFF:
-            i += 1
-        if i >= len(data):
-            break
-        marker = data[i]
-        i += 1
-        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
-            continue
-        if i + 2 > len(data):
-            break
-        length = int.from_bytes(data[i:i + 2], "big")
-        if length < 2 or i + length > len(data):
-            break
-        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
-                      0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
-            height, width = struct.unpack(">HH", data[i + 3:i + 7])
-            return width, height, marker in (0xC2, 0xC6, 0xCA, 0xCE)
-        i += length
-    raise ValueError("Could not read the JPG cover dimensions.")
+def write_cover(data, target):
+    """Keep compatible images byte-for-byte; convert only when necessary."""
+    output_format = "PNG" if target.suffix.lower() == ".png" else "JPEG"
+    with Image.open(io.BytesIO(data), formats=("JPEG", "PNG")) as image:
+        image.load()
+        if (image.format != output_format or max(image.size) > 2048
+                or image.info.get("progressive") or image.info.get("progression")):
+            image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+            encoded = io.BytesIO()
+            if output_format == "JPEG":
+                image.convert("RGB").save(encoded, "JPEG", quality=92, progressive=False)
+            else:
+                image.save(encoded, "PNG")
+            data = encoded.getvalue()
+    if target.exists() and target.read_bytes() == data:
+        return
+    tmp = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+    temp_path = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(data)
+        os.replace(temp_path, target)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 class App(tk.Tk):
@@ -376,7 +369,7 @@ class App(tk.Tk):
         images.pack(anchor="w")
         ttk.Button(images, text="Choose image…", command=self.choose_cover).pack(side="left")
         ttk.Button(images, text="Remove cover", command=self.clear_cover).pack(side="left", padx=5)
-        label(edit, "Search drafts stay separate from the queue.").pack(anchor="w", pady=7)
+        label(edit, "Edit the search fields, then find a match.\nBuild also saves your manual edits.").pack(anchor="w", pady=7)
         self.cover_var.trace_add("write", lambda *_: self.draw_cover())
 
     def draw_cover(self):
@@ -703,7 +696,7 @@ class App(tk.Tk):
         return path.stem
 
     @staticmethod
-    def lookup_song(song, filename):
+    def lookup_song(song, filename, keep_covers=False):
         segments = re.split(r"\s+[-–—]\s+", song["path"].stem)
         if re.fullmatch(r"\d{2,3}\s*kbps", segments[-1], re.I):
             segments.pop()
@@ -712,12 +705,20 @@ class App(tk.Tk):
         album_hint = segments[-1] if len(segments) >= 3 else ""
         match = find_recording(song.get("_draft_title", song["title"]),
                                song.get("_draft_artist", song["artist"]), filename, album_hint)
-        App.apply_recording(song, match)
+        App.apply_recording(song, match, keep_covers)
 
     @staticmethod
-    def apply_recording(song, match):
+    def apply_recording(song, match, keep_covers=False):
         title = safe_name(match.get("title", "")) or song["title"]
         artist = match.get("artist", {}).get("name", "").strip() or song["artist"]
+        if not (keep_covers and song.get("cover") and Path(song["cover"]).is_file()):
+            song["cover"] = str(App.download_cover(match, title))
+        song.update(title=title, artist=artist, matched=True)
+        song.pop("_draft_title", None)
+        song.pop("_draft_artist", None)
+
+    @staticmethod
+    def download_cover(match, title):
         art_url = match.get("album", {}).get("cover_xl")
         if not art_url:
             raise ValueError(f"Found “{title}”, but it has no cover art.")
@@ -729,11 +730,8 @@ class App(tk.Tk):
         cache = Path.home() / ".leonida_player" / "covers"
         cache.mkdir(parents=True, exist_ok=True)
         cover_path = cache / (f"deezer-{int(match['album']['id'])}.jpg")
-        cover_path.write_bytes(image)
-        song.update(title=title, artist=artist, cover=str(cover_path))
-        song.pop("_draft_title", None)
-        song.pop("_draft_artist", None)
-        song["matched"] = True
+        write_cover(image, cover_path)
+        return cover_path
 
     def choose_recording(self, song, choices):
         dialog = tk.Toplevel(self)
@@ -762,14 +760,14 @@ class App(tk.Tk):
         self.wait_window(dialog)
         return answer[0] if answer else None
 
-    def match_pending(self, pending):
+    def match_pending(self, pending, keep_covers=True):
         failures = []
         review = []
         for n, song in enumerate(pending):
             self.progress(f"Matching tracks · {n} of {len(pending)} checked", n, len(pending))
             self.status.set(f"Searching: {song['path'].name}")
             try:
-                self.lookup_song(song, self.lookup_term(song))
+                self.lookup_song(song, self.lookup_term(song), keep_covers)
             except MatchChoices as e:
                 review.append((song, e.choices))
             except Exception as e:
@@ -780,7 +778,7 @@ class App(tk.Tk):
                 failures.append(f"{song['path'].name}: skipped")
                 continue
             try:
-                self.apply_recording(song, selected)
+                self.apply_recording(song, selected, keep_covers)
             except Exception as e:
                 failures.append(f"{song['path'].name}: {e}")
         self.refresh()
@@ -791,12 +789,38 @@ class App(tk.Tk):
         if not self.songs:
             messagebox.showinfo("No songs", "Add MP3 files first.")
             return
-        failures = []
         pending = [s for s in self.songs if not s.get("matched")]
-        if not pending:
-            messagebox.showinfo("Already searched", "All songs have already been matched. Add more songs or use Build to refresh them.")
-            return
-        failures = self.match_pending(pending)
+        keep_covers = True
+        if len(pending) != len(self.songs) or any(s.get("cover") for s in pending):
+            dialog = tk.Toplevel(self)
+            dialog.title("Match tracks")
+            dialog.transient(self)
+            body = ttk.Frame(dialog, padding=14)
+            body.pack(fill="both", expand=True)
+            ttk.Label(body, text="Which tracks should be searched?", font=("", 12, "bold")).pack(anchor="w")
+            ttk.Label(body, text="A match updates the queued title and artist. Build to save the result.").pack(pady=6)
+            keep = tk.BooleanVar(dialog, value=True)
+            ttk.Checkbutton(body, text="Keep existing cover images (fill missing covers only)",
+                            variable=keep).pack(anchor="w", pady=6)
+            choice = []
+            def select(mode):
+                choice.append((mode, keep.get()))
+                dialog.destroy()
+            buttons = ttk.Frame(body)
+            buttons.pack(fill="x", pady=6)
+            ttk.Button(buttons, text=f"Unmatched only ({len(pending)})", command=lambda: select("new"),
+                       state="normal" if pending else "disabled").pack(side="left")
+            ttk.Button(buttons, text=f"Rescan all ({len(self.songs)})", command=lambda: select("all"),
+                       style="Accent.TButton").pack(side="left", padx=6)
+            ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
+            dialog.grab_set()
+            self.wait_window(dialog)
+            if not choice:
+                return
+            mode, keep_covers = choice[0]
+            if mode == "all":
+                pending = list(self.songs)
+        failures = self.match_pending(pending, keep_covers)
         self.progress(f"Search complete · {len(pending) - len(failures)} matched · {len(failures)} missed", 1)
         if failures:
             messagebox.showwarning("Search finished with misses",
@@ -851,9 +875,8 @@ class App(tk.Tk):
             seen.add(folder.casefold())
             cover = s["cover"]
             if cover:
-                w, h, progressive = cover_dimensions(cover)
-                if w > 2048 or h > 2048 or progressive:
-                    raise ValueError(f"Cover must be non-progressive and at most 2048×2048: {cover}")
+                with Image.open(cover, formats=("JPEG", "PNG")) as image:
+                    image.verify()
             prepared.append((s, folder, cover))
         root.mkdir(parents=True, exist_ok=True)
         for done, (s, folder, cover) in enumerate(prepared):
@@ -874,12 +897,11 @@ class App(tk.Tk):
             if cover:
                 ext = ".png" if Path(cover).suffix.lower() == ".png" else ".jpg"
                 cover_target = out / ("cover" + ext)
+                write_cover(Path(cover).read_bytes(), cover_target)
                 for name in cover_names:
                     stale = out / name
                     if stale != cover_target and stale.exists():
                         stale.unlink()
-                if Path(cover).resolve() != cover_target.resolve():
-                    shutil.copy2(cover, cover_target)
             else:
                 for name in cover_names:
                     stale = out / name
