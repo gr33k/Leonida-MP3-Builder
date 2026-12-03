@@ -1,3 +1,5 @@
+<img src="assets/leonida-logo.png" alt="Leonida MP3 Builder logo" width="96" height="96">
+
 # Leonida MP3 Builder
 
 Build a custom soundtrack for **Leonida Play**, the radio station option in the **Leonida Mod Menu**. Drop in your own MP3s, match their artwork, and send the finished music library to your PS5 over FTP. You can also build everything locally without a console connection.
