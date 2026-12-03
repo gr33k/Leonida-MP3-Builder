@@ -1,10 +1,18 @@
-<img src="assets/leonida-logo.png" alt="Leonida MP3 Builder logo" width="96" height="96">
+<h1 align="center">
+  <img src="assets/leonida-logo.png" alt="" width="88" height="88"><br>
+  Leonida MP3 Builder
+</h1>
 
-# Leonida MP3 Builder
+<p align="center">
+  Your MP3s on <strong>Leonida Play</strong>, the radio station in the <strong>Leonida Mod Menu</strong>.<br>
+  Match cover art, build your library locally, and sync it to your PS5.
+</p>
 
-Build a custom soundtrack for **Leonida Play**, the radio station option in the **Leonida Mod Menu**. Drop in your own MP3s, match their artwork, and send the finished music library to your PS5 over FTP. You can also build everything locally without a console connection.
-
-**[Download for Windows](https://github.com/gr33k/Leonida-MP3-Builder/releases/download/v0.1.0/Leonida.MP3.Builder.exe)** · **[User manual](https://github.com/gr33k/Leonida-MP3-Builder/wiki/User-Manual)** · **[Release files](https://github.com/gr33k/Leonida-MP3-Builder/releases/tag/v0.1.0)**
+<p align="center">
+  <strong><a href="https://github.com/gr33k/Leonida-MP3-Builder/releases/download/v0.1.0/Leonida.MP3.Builder.exe">Download for Windows</a></strong>
+  &nbsp;·&nbsp; <a href="https://github.com/gr33k/Leonida-MP3-Builder/wiki/User-Manual">User manual</a>
+  &nbsp;·&nbsp; <a href="https://github.com/gr33k/Leonida-MP3-Builder/releases/tag/v0.1.0">Release files</a>
+</p>
 
 ![Leonida MP3 Builder on Windows with 15 tracks queued, 2Pac’s Hit Em Up Single Version selected, and the Build + upload split button](assets/build-queue.png)
 
