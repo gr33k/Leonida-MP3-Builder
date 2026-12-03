@@ -11,12 +11,18 @@ import struct
 import tkinter as tk
 import urllib.parse
 import urllib.request
+
+try:
+    import keyring
+except ImportError:
+    keyring = None
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 MAX_SONGS = 256
 MAX_MP3 = 64 * 1024 * 1024
 INVALID = re.compile(r'[\\/:"*?<>|]')
+KEYRING_SERVICE = "Leonida MP3 Builder FTP"
 
 
 def safe_name(value):
@@ -480,7 +486,7 @@ class App(tk.Tk):
         if not target.startswith("/"):
             messagebox.showerror("Invalid FTP path", "Destination must be an absolute path beginning with /.")
             return
-        credentials = self.ftp_credentials()
+        credentials = self.ftp_credentials(host)
         if credentials is None:
             return
         user, password = credentials
@@ -502,30 +508,65 @@ class App(tk.Tk):
             self.status.set("FTP upload failed.")
             messagebox.showerror("FTP upload failed", str(e))
 
-    def ftp_credentials(self):
+    def ftp_credentials(self, host):
         dialog = tk.Toplevel(self)
         dialog.title("FTP credentials")
         dialog.transient(self)
         dialog.resizable(False, False)
         dialog.grab_set()
         dialog.columnconfigure(1, weight=1)
+        saved = {}
+        if keyring is not None:
+            try:
+                stored = keyring.get_password(KEYRING_SERVICE, host)
+                if stored:
+                    saved = json.loads(stored)
+            except Exception:
+                saved = {}
         ttk.Label(dialog, text="Username (blank for anonymous):").grid(row=0, column=0, sticky="w", padx=10, pady=(12, 4))
         username = ttk.Entry(dialog, width=34)
         username.grid(row=0, column=1, padx=10, pady=(12, 4))
+        username.insert(0, saved.get("username", ""))
         ttk.Label(dialog, text="Password:").grid(row=1, column=0, sticky="w", padx=10, pady=4)
         password = ttk.Entry(dialog, width=34, show="*")
         password.grid(row=1, column=1, padx=10, pady=4)
+        password.insert(0, saved.get("password", ""))
+        remember = tk.BooleanVar(value=bool(saved))
+        remember_box = ttk.Checkbutton(
+            dialog, text="Remember securely in the OS credential store", variable=remember)
+        remember_box.grid(row=2, column=0, columnspan=2, sticky="w", padx=10, pady=6)
+        if keyring is None:
+            remember_box.state(["disabled"])
+            ttk.Label(dialog, text="Secure credential storage requires: pip install keyring",
+                      foreground="#a33").grid(row=3, column=0, columnspan=2, sticky="w", padx=10)
         result = {"value": None}
 
         def submit():
-            result["value"] = (username.get(), password.get())
+            login = username.get()
+            secret = password.get()
+            if remember.get() and keyring is not None:
+                try:
+                    keyring.set_password(
+                        KEYRING_SERVICE, host,
+                        json.dumps({"username": login, "password": secret}))
+                except Exception as e:
+                    messagebox.showerror(
+                        "Could not save credentials securely",
+                        f"Credentials will be used for this connection only.\n\n{e}",
+                        parent=dialog)
+            elif not remember.get() and saved and keyring is not None:
+                try:
+                    keyring.delete_password(KEYRING_SERVICE, host)
+                except Exception:
+                    pass
+            result["value"] = (login, secret)
             dialog.destroy()
 
         def cancel():
             dialog.destroy()
 
         buttons = ttk.Frame(dialog)
-        buttons.grid(row=2, column=0, columnspan=2, sticky="e", padx=10, pady=10)
+        buttons.grid(row=4, column=0, columnspan=2, sticky="e", padx=10, pady=10)
         ttk.Button(buttons, text="Cancel", command=cancel).pack(side="right", padx=(6, 0))
         ttk.Button(buttons, text="Connect", command=submit).pack(side="right")
         dialog.bind("<Return>", lambda _event: submit())
@@ -586,7 +627,7 @@ class App(tk.Tk):
         if not target.startswith("/"):
             messagebox.showerror("Invalid FTP path", "Destination must be an absolute path beginning with /.")
             return
-        credentials = self.ftp_credentials()
+        credentials = self.ftp_credentials(host)
         if credentials is None:
             return
         user, password = credentials

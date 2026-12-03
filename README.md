@@ -29,6 +29,8 @@ Leonida Mod Menu and optionally sending them to a PS5 over FTP.
   files, or can run in add-only mode: existing files are preserved while
   missing files are uploaded, including within an existing song folder.
   (Drakmor FTP recommended.)
+- Optionally remembers FTP credentials securely in Windows Credential
+  Manager or macOS Keychain.
 - Remembers the output folder and PS5 IP locally.
 
 ## Requirements
@@ -37,7 +39,12 @@ Leonida Mod Menu and optionally sending them to a PS5 over FTP.
 - Network access to Deezer for online matching and cover lookup.
 - FTP access to the PS5 for remote listing, deletion, or upload.
 
-The tool uses Python's standard library; no pip packages are required.
+The GUI uses Python's standard library. Secure credential saving uses the
+`keyring` package; install it for source runs with:
+
+```bash
+python -m pip install -r requirements.txt
+```
 
 ## Run
 
@@ -52,8 +59,8 @@ installation that includes Tkinter.
 ### Build a Windows executable
 
 ```bash
-python -m pip install pyinstaller
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name "Leonida MP3 Builder" leonida_player_tool.py
+python -m pip install -r requirements.txt pyinstaller
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name "Leonida MP3 Builder" --collect-all keyring --copy-metadata keyring --copy-metadata jaraco.classes --copy-metadata jaraco.functools --copy-metadata jaraco.context leonida_player_tool.py
 ```
 
 The executable is written to `dist/Leonida MP3 Builder.exe`. Build it on
