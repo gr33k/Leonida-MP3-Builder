@@ -320,9 +320,9 @@ class App(tk.Tk):
         title = song.get("title", "").strip()
         artist = song.get("artist", "").strip()
         if title and artist:
-            return f'track:"{title}" artist:"{artist}"'
+            return f"{title} {artist}"
         if title:
-            return f'track:"{title}"'
+            return title
         return path.stem
 
     @staticmethod
