@@ -76,7 +76,8 @@ class App(tk.Tk):
         self.geometry("930x570")
         self.minsize(760, 430)
         self.songs = []
-        self.selected_index = None
+        self.selected_song_path = None
+        self.editing_song_path = None
         self.config_path = Path.home() / ".leonida_player" / "settings.json"
         self.saved_settings = self.load_settings()
         self.last_output_dir = self.load_output_dir()
@@ -154,7 +155,9 @@ class App(tk.Tk):
             ttk.Label(edit, text=label).grid(row=0, column=col * 2, sticky="w", padx=4)
             entry = ttk.Entry(edit, textvariable=var, width=30 if col == 0 else 24)
             entry.grid(row=0, column=col * 2 + 1, sticky="ew", padx=4)
-            entry.bind("<FocusOut>", self.save_edit)
+            entry.bind("<FocusIn>", self.remember_edit_target)
+            entry.bind("<KeyRelease>", self.capture_edit_draft)
+            entry.bind("<FocusOut>", self.capture_edit_draft)
         ttk.Label(edit, text="Cover image").grid(row=1, column=0, sticky="w", padx=4, pady=(7, 0))
         ttk.Entry(edit, textvariable=self.cover_var, state="readonly").grid(
             row=1, column=1, columnspan=3, sticky="ew", padx=4, pady=(7, 0))
@@ -220,11 +223,10 @@ class App(tk.Tk):
         i = self.current()
         if i is None:
             return
+        removed_path = self.songs[i]["path"].resolve()
         del self.songs[i]
-        if self.selected_index == i:
-            self.selected_index = None
-        elif self.selected_index is not None and self.selected_index > i:
-            self.selected_index -= 1
+        if self.selected_song_path is not None and self.selected_song_path.resolve() == removed_path:
+            self.selected_song_path = None
         self.refresh()
         self.title_var.set("")
         self.artist_var.set("")
@@ -237,35 +239,83 @@ class App(tk.Tk):
                             if s["path"].name.lower() == "song.mp3" else s["path"].name)
             self.table.insert("", "end", iid=str(i), values=(
                 source_label, s["title"], s["artist"], Path(s["cover"]).name if s["cover"] else "—"))
-        if self.selected_index is not None and 0 <= self.selected_index < len(self.songs):
-            self.table.selection_set(str(self.selected_index))
+        if self.selected_song_path is not None:
+            for i, song in enumerate(self.songs):
+                if song["path"].resolve() == self.selected_song_path.resolve():
+                    self.table.selection_set(str(i))
+                    self.table.focus(str(i))
+                    break
 
     def current(self):
         selected = self.table.selection()
         if selected:
-            self.selected_index = int(selected[0])
-        if self.selected_index is not None and 0 <= self.selected_index < len(self.songs):
-            return self.selected_index
+            index = int(selected[0])
+            if 0 <= index < len(self.songs):
+                self.selected_song_path = self.songs[index]["path"].resolve()
+                return index
+        if self.selected_song_path is not None:
+            for index, song in enumerate(self.songs):
+                if song["path"].resolve() == self.selected_song_path.resolve():
+                    return index
         return None
 
     def select_song(self, _event=None):
         i = self.current()
         if i is not None:
-            self.selected_index = i
             s = self.songs[i]
-            self.title_var.set(s["title"])
-            self.artist_var.set(s["artist"])
+            self.title_var.set(s.get("_draft_title", s["title"]))
+            self.artist_var.set(s.get("_draft_artist", s["artist"]))
             self.cover_var.set(s["cover"])
 
-    def save_edit(self, _event=None):
+    def sync_selected_editor(self):
         i = self.current()
-        if i is None:
+        if i is not None:
+            song = self.songs[i]
+            self.title_var.set(song.get("_draft_title", song["title"]))
+            self.artist_var.set(song.get("_draft_artist", song["artist"]))
+            self.cover_var.set(song["cover"])
+
+    def remember_edit_target(self, _event=None):
+        i = self.current()
+        if i is not None:
+            self.editing_song_path = self.songs[i]["path"].resolve()
+
+    def capture_edit_draft(self, _event=None):
+        if self.editing_song_path is None:
             return
-        cleaned = safe_name(self.title_var.get()) if self.title_var.get().strip() else ""
-        self.songs[i].update(title=cleaned, artist=self.artist_var.get().strip())
-        self.title_var.set(cleaned)
-        self.table.set(str(i), "title", cleaned)
-        self.table.set(str(i), "artist", self.songs[i]["artist"])
+        selected = self.table.selection()
+        if selected:
+            selected_path = self.songs[int(selected[0])]["path"].resolve()
+            if selected_path != self.editing_song_path:
+                return
+        for song in self.songs:
+            if song["path"].resolve() == self.editing_song_path:
+                song["_draft_title"] = self.title_var.get()
+                song["_draft_artist"] = self.artist_var.get()
+                return
+
+    def save_edit(self, _event=None):
+        """Commit pending title/artist drafts when building, not while typing."""
+        selected_index = self.current()
+        if selected_index is not None:
+            self.songs[selected_index]["_draft_title"] = self.title_var.get()
+            self.songs[selected_index]["_draft_artist"] = self.artist_var.get()
+        for i, song in enumerate(self.songs):
+            if "_draft_title" not in song and "_draft_artist" not in song:
+                continue
+            title = song.pop("_draft_title", song["title"])
+            artist = song.pop("_draft_artist", song["artist"])
+            song["title"] = safe_name(title) if title.strip() else song["title"]
+            song["artist"] = artist.strip()
+            item = str(i)
+            if self.table.exists(item):
+                self.table.set(item, "title", song["title"])
+                self.table.set(item, "artist", song["artist"])
+        i = self.current()
+        if i is not None:
+            self.title_var.set(self.songs[i]["title"])
+            self.artist_var.set(self.songs[i]["artist"])
+            self.editing_song_path = self.songs[i]["path"].resolve()
 
     def choose_cover(self):
         i = self.current()
@@ -300,16 +350,24 @@ class App(tk.Tk):
         if i is None:
             messagebox.showinfo("Select a song", "Select a song first.")
             return
-        self.save_edit()
         song = self.songs[i]
+        title_input = self.title_var.get().strip()
+        artist_input = self.artist_var.get().strip()
+        query_song = dict(song, title=title_input or song["title"],
+                          artist=artist_input or song["artist"])
+        song["_draft_title"] = title_input
+        song["_draft_artist"] = artist_input
         try:
-            self.lookup_song(song, self.lookup_term(song))
+            self.lookup_song(query_song, self.lookup_term(query_song))
+            song.update(title=query_song["title"], artist=query_song["artist"],
+                        cover=query_song["cover"], matched=True)
+            song.pop("_draft_title", None)
+            song.pop("_draft_artist", None)
             self.title_var.set(song["title"])
             self.artist_var.set(song["artist"])
             self.cover_var.set(song["cover"])
-            song["matched"] = True
             self.refresh()
-            self.table.selection_set(str(i))
+            self.editing_song_path = song["path"].resolve()
             self.status.set(f"Matched metadata for {song['title']}")
         except Exception as e:
             messagebox.showerror("Song lookup failed", f"Could not find matching metadata:\n{e}")
@@ -317,8 +375,8 @@ class App(tk.Tk):
     @staticmethod
     def lookup_term(song):
         path = Path(song["path"])
-        title = song.get("title", "").strip()
-        artist = song.get("artist", "").strip()
+        title = song.get("_draft_title", song.get("title", "")).strip()
+        artist = song.get("_draft_artist", song.get("artist", "")).strip()
         if title and artist:
             return f"{title} {artist}"
         if title:
@@ -337,8 +395,8 @@ class App(tk.Tk):
         def normalized(value):
             return re.sub(r"[^a-z0-9]+", "", value.lower())
 
-        title_query = normalized(song.get("title", ""))
-        artist_query = normalized(song.get("artist", ""))
+        title_query = normalized(song.get("_draft_title", song.get("title", "")))
+        artist_query = normalized(song.get("_draft_artist", song.get("artist", "")))
 
         def match_score(item):
             title = normalized(item.get("title", ""))
@@ -365,6 +423,8 @@ class App(tk.Tk):
         cover_path = cache / (safe_name(title) + ".jpg")
         cover_path.write_bytes(image)
         song.update(title=title, artist=artist, cover=str(cover_path))
+        song.pop("_draft_title", None)
+        song.pop("_draft_artist", None)
         song["matched"] = True
 
     def lookup_all(self):
@@ -384,6 +444,7 @@ class App(tk.Tk):
             except Exception as e:
                 failures.append(f"{song['path'].name}: {e}")
         self.refresh()
+        self.sync_selected_editor()
         if failures:
             messagebox.showwarning("Search finished with misses",
                                    f"Matched {len(pending) - len(failures)} of {len(pending)} songs.\n\n" +
@@ -408,6 +469,7 @@ class App(tk.Tk):
                 except Exception as e:
                     failures.append(f"{song['path'].name}: {e}")
             self.refresh()
+            self.sync_selected_editor()
             if failures and not messagebox.askyesno(
                     "Some matches failed",
                     f"{len(failures)} song(s) could not be matched online. Build using their current metadata?\n\n" +
