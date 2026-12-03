@@ -1,2 +1,3 @@
+# Leonida MP3 Builder — dependencies for running the app from source.
 keyring>=25.0,<26.0
 Pillow>=10
