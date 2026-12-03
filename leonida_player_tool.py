@@ -326,14 +326,22 @@ class App(tk.Tk):
         self.update_destination()
         tk.Button(footer, textvariable=self.destination, command=self.settings, justify="left",
                   anchor="w", bg=bar, fg=ink, relief="flat").pack(side="left")
-        options = ttk.Menubutton(footer, text="▾", width=2)
+        upload = tk.Frame(footer, bg=coral)
+        upload.pack(side="right")
+        split_style = dict(bg=coral, fg="#291b22", activebackground="#ffb4ab",
+                           activeforeground="#291b22", relief="flat", borderwidth=0,
+                           highlightthickness=1, highlightbackground=coral,
+                           highlightcolor="#713d46", takefocus=True, cursor="hand2")
+        tk.Button(upload, text="Build + upload", command=self.build_upload,
+                  padx=10, pady=4, **split_style).pack(side="left")
+        tk.Frame(upload, width=1, bg="#b76560").pack(side="left", fill="y", pady=6)
+        options = tk.Menubutton(upload, text="⌄", indicatoron=False, direction="above",
+                                padx=6, pady=4, **split_style)
         menu = tk.Menu(options, tearoff=False)
         menu.add_command(label="Upload new and changed files", command=lambda: self.build_upload("changed"))
         menu.add_command(label="Re-upload all built songs…", command=lambda: self.build_upload("all"))
         options.configure(menu=menu)
-        options.pack(side="right")
-        ttk.Button(footer, text="Build + upload ↑", style="Accent.TButton",
-                   command=self.build_upload).pack(side="right")
+        options.pack(side="left", fill="y")
         ttk.Button(footer, text="Build locally", command=self.build).pack(side="right", padx=8)
 
         work = tk.Frame(self, bg=bg)
