@@ -18,6 +18,7 @@ except ImportError:
     keyring = None
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from PIL import Image, ImageTk
 
 MAX_SONGS = 256
 MAX_MP3 = 64 * 1024 * 1024
@@ -86,8 +87,11 @@ class App(tk.Tk):
         if self.last_output_dir is None:
             self.last_output_dir = Path(self.saved_settings.get("output_dir", Path.home() / "Documents" / "LeonidaPlayer"))
         self.saved_host = self.saved_settings.get("ps5_host", "")
-        self.remote_path = tk.StringVar(value="/data/leonida/player")
-        self.only_new = tk.BooleanVar(value=False)
+        self.host = tk.StringVar(value=self.saved_host)
+        self.port = int(self.saved_settings.get("ftp_port", 2121))
+        self.remote_path = tk.StringVar(value=self.saved_settings.get("remote_path", "/data/leonida/player"))
+        self.login = self.saved_login(self.saved_host, self.port) or {}
+        self.only_new = tk.BooleanVar(value=self.saved_settings.get("only_new", False))
         self._ui()
         self.protocol("WM_DELETE_WINDOW", self.close_app)
 
@@ -107,6 +111,8 @@ class App(tk.Tk):
 
     def save_settings(self):
         self.saved_settings["output_dir"] = str(self.last_output_dir)
+        self.saved_settings.update(ftp_port=self.port, remote_path=self.remote_path.get())
+        self.saved_settings.update(only_new=self.only_new.get(), auto_match=self.auto_match.get())
         self.saved_settings["ps5_host"] = self.host.get().strip() if hasattr(self, "host") else self.saved_host
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         self.config_path.write_text(
@@ -128,79 +134,222 @@ class App(tk.Tk):
             json.dumps(self.upload_state, indent=2), encoding="utf-8")
 
     def _ui(self):
-        top = ttk.Frame(self, padding=10)
-        top.pack(fill="x")
-        ttk.Button(top, text="Add songs (MP3)…", command=self.add_songs).pack(side="left")
-        ttk.Button(top, text="Remove selected", command=self.remove_selected).pack(side="left", padx=8)
-        ttk.Button(top, text="Find metadata + covers for all", command=self.lookup_all).pack(side="left", padx=4)
-        ttk.Button(top, text="PS5 library…", command=self.show_remote_library).pack(side="left", padx=4)
-        ttk.Button(top, text="Local builds…", command=self.show_local_library).pack(side="left", padx=4)
-        ttk.Label(top, text="Add songs for audio; choose a cover for the selected song.").pack(side="left", padx=10)
+        bg, panel, bar, ink, coral = "#14141e", "#201d2a", "#24202f", "#f5eff2", "#ff9b90"
+        self.configure(bg=bg)
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure(".", background=bg, foreground=ink, fieldbackground=bg,
+                        bordercolor="#463c50", lightcolor=bg, darkcolor=bg)
+        style.configure("TButton", background="#393141", padding=(9, 5), borderwidth=0)
+        style.map("TButton", background=[("active", "#52465d")])
+        style.configure("Accent.TButton", background=coral, foreground="#291b22")
+        style.map("Accent.TButton", background=[("active", "#ffb5ab")])
+        style.configure("TEntry", fieldbackground=bg, insertcolor=ink, padding=5)
+        style.configure("Treeview", background=bg, fieldbackground=bg, rowheight=25)
+        style.map("Treeview", background=[("selected", "#553549")], foreground=[("selected", "white")])
+        style.configure("Treeview.Heading", background=bar, foreground="#c8bdce", padding=4)
+        style.configure("TCheckbutton", background=panel)
+        style.map("TCheckbutton", background=[("active", panel)])
+        self.geometry("980x620")
+        self.minsize(760, 540)
 
-        cols = ("file", "title", "artist", "cover")
-        self.table = ttk.Treeview(self, columns=cols, show="headings", selectmode="browse")
-        for col, label, width in (
-            ("file", "Source MP3 / local folder", 330), ("title", "Title / folder", 210),
-            ("artist", "Artist", 170), ("cover", "Cover", 180)):
-            self.table.heading(col, text=label)
+        def label(frame, text, **kwargs):
+            return tk.Label(frame, text=text, bg=frame["bg"], fg=ink, **kwargs)
+
+        header = tk.Frame(self, bg=bar, padx=14, pady=8)
+        header.pack(fill="x")
+        tk.Label(header, text="♫", bg="#a74977", fg="white", padx=7, font=("", 15)).pack(side="left")
+        label(header, "Leonida MP3 Builder", font=("", 14, "bold")).pack(side="left", padx=8)
+        ttk.Button(header, text="⚙ Settings", command=self.settings).pack(side="right")
+        nav = tk.Frame(self, bg=bar, padx=14, pady=4)
+        nav.pack(fill="x")
+        tk.Label(nav, text="Build queue", fg=coral, bg=bar, font=("", 10, "bold")).pack(side="left", padx=(0, 12))
+        for text, cmd in (("Local builds", self.show_local_library), ("PS5 library", self.show_remote_library)):
+            tk.Button(nav, text=text, command=cmd, relief="flat", bg=bar, fg=ink,
+                      activebackground=panel, activeforeground=ink).pack(side="left")
+
+        self.status = tk.StringVar(value="Ready")
+        ttk.Label(self, textvariable=self.status, padding=(14, 3)).pack(side="bottom", fill="x")
+        footer = tk.Frame(self, bg=bar, padx=12, pady=8)
+        footer.pack(side="bottom", fill="x")
+        self.destination = tk.StringVar()
+        self.update_destination()
+        tk.Button(footer, textvariable=self.destination, command=self.settings, justify="left",
+                  anchor="w", bg=bar, fg=ink, relief="flat").pack(side="left")
+        ttk.Button(footer, text="Build + upload ↑", style="Accent.TButton",
+                   command=self.build_upload).pack(side="right")
+        ttk.Button(footer, text="Build locally", command=self.build).pack(side="right", padx=8)
+
+        work = tk.Frame(self, bg=bg)
+        work.pack(fill="both", expand=True)
+        work.columnconfigure(0, weight=14, uniform="work")
+        work.columnconfigure(1, weight=10, uniform="work")
+        work.rowconfigure(0, weight=1)
+        queue = tk.Frame(work, bg=bg, padx=14, pady=12)
+        queue.grid(row=0, column=0, sticky="nsew")
+        tk.Label(queue, text="MUSIC WORKSPACE", fg=coral, bg=bg).pack(anchor="w")
+        self.queue_heading = tk.StringVar(value="Build queue  /  0")
+        tk.Label(queue, textvariable=self.queue_heading, bg=bg, fg=ink, font=("", 17, "bold")).pack(anchor="w")
+        tools = tk.Frame(queue, bg=bg)
+        tools.pack(anchor="w", pady=6)
+        for text, cmd in (("＋ Add MP3s", self.add_songs), ("Match all", self.lookup_all),
+                          ("Remove selected", self.remove_selected)):
+            ttk.Button(tools, text=text, command=cmd).pack(side="left", padx=(0, 5))
+        label(queue, "Filter by title or artist").pack(anchor="w")
+        self.filter = tk.StringVar()
+        ttk.Entry(queue, textvariable=self.filter).pack(fill="x", pady=(2, 5))
+        self.filter.trace_add("write", lambda *_: self.refresh())
+        scroll = ttk.Scrollbar(queue)
+        scroll.pack(side="right", fill="y")
+        self.sort_col = None
+        self.sort_reverse = False
+        self.table = ttk.Treeview(queue, columns=("title", "artist", "cover"), show="headings",
+                                  selectmode="browse", height=5, yscrollcommand=scroll.set)
+        scroll.configure(command=self.table.yview)
+        for col, text, width in (("title", "Title", 190), ("artist", "Artist", 115), ("cover", "Art", 45)):
+            self.table.heading(col, text=text, command=lambda c=col: self.sort_queue(c))
             self.table.column(col, width=width, anchor="w")
-        self.table.pack(fill="both", expand=True, padx=10)
+        self.table.pack(fill="both", expand=True)
         self.table.bind("<<TreeviewSelect>>", self.select_song)
 
-        edit = ttk.LabelFrame(self, text="Selected song", padding=8)
-        edit.pack(fill="x", padx=10, pady=8)
+        edit = tk.Frame(work, bg=panel, padx=14, pady=12)
+        edit.grid(row=0, column=1, sticky="nsew")
+        tk.Label(edit, text="SELECTED TRACK", fg=coral, bg=panel).pack(anchor="w")
+        hero = tk.Frame(edit, bg=panel)
+        hero.pack(fill="x", pady=10)
+        self.art = tk.Label(hero, text="♫", bg="#38303f", fg=coral, font=("", 22))
+        artbox = tk.Frame(hero, width=84, height=84, bg=panel)
+        artbox.pack(side="left", padx=(0, 10))
+        self.art.place(in_=artbox, relwidth=1, relheight=1)
+        self.track_name = tk.StringVar(value="Select a track")
+        self.track_artist = tk.StringVar()
+        tk.Label(hero, textvariable=self.track_name, wraplength=180, justify="left", bg=panel,
+                 fg=ink, font=("", 12, "bold")).pack(anchor="w")
+        tk.Label(hero, textvariable=self.track_artist, bg=panel, fg="#c8bdce").pack(anchor="w")
         self.title_var, self.artist_var, self.cover_var = tk.StringVar(), tk.StringVar(), tk.StringVar()
-        self.auto_match = tk.BooleanVar(value=True)
-        for col, (label, var) in enumerate((("Title", self.title_var), ("Artist", self.artist_var))):
-            ttk.Label(edit, text=label).grid(row=0, column=col * 2, sticky="w", padx=4)
-            entry = ttk.Entry(edit, textvariable=var, width=30 if col == 0 else 24)
-            entry.grid(row=0, column=col * 2 + 1, sticky="ew", padx=4)
+        self.auto_match = tk.BooleanVar(value=self.saved_settings.get("auto_match", True))
+        for text, var in (("Search title", self.title_var), ("Search artist", self.artist_var)):
+            label(edit, text).pack(anchor="w")
+            entry = ttk.Entry(edit, textvariable=var)
+            entry.pack(fill="x", pady=(2, 7))
             entry.bind("<FocusIn>", self.remember_edit_target)
             entry.bind("<KeyRelease>", self.capture_edit_draft)
             entry.bind("<FocusOut>", self.capture_edit_draft)
-        ttk.Label(edit, text="Cover image").grid(row=1, column=0, sticky="w", padx=4, pady=(7, 0))
-        ttk.Entry(edit, textvariable=self.cover_var, state="readonly").grid(
-            row=1, column=1, columnspan=3, sticky="ew", padx=4, pady=(7, 0))
-        ttk.Button(edit, text="Choose cover…", command=self.choose_cover).grid(
-            row=1, column=4, padx=4, pady=(7, 0))
-        ttk.Button(edit, text="Find cover online", command=self.fetch_cover).grid(
-            row=1, column=5, padx=4, pady=(7, 0))
-        ttk.Button(edit, text="Remove cover", command=self.clear_cover).grid(
-            row=1, column=6, padx=4, pady=(7, 0))
-        edit.columnconfigure(1, weight=1)
-        edit.columnconfigure(3, weight=1)
+        ttk.Button(edit, text="Find metadata + cover", style="Accent.TButton",
+                   command=self.fetch_cover).pack(anchor="w", pady=4)
+        images = tk.Frame(edit, bg=panel)
+        images.pack(anchor="w")
+        ttk.Button(images, text="Choose image…", command=self.choose_cover).pack(side="left")
+        ttk.Button(images, text="Remove cover", command=self.clear_cover).pack(side="left", padx=5)
+        label(edit, "Search drafts stay separate from the queue.").pack(anchor="w", pady=7)
+        self.cover_var.trace_add("write", lambda *_: self.draw_cover())
 
-        bottom = ttk.Frame(self, padding=10)
-        bottom.pack(fill="x")
-        ttk.Button(bottom, text="Build folders…", command=self.build).pack(side="left")
-        ttk.Checkbutton(bottom, text="Auto-match metadata online during build", variable=self.auto_match).pack(side="left", padx=8)
-        ttk.Button(bottom, text="Settings…", command=self.settings).pack(side="left", padx=4)
-        ttk.Checkbutton(bottom, text="Only upload new songs", variable=self.only_new).pack(side="left", padx=4)
-        ttk.Separator(bottom, orient="vertical").pack(side="left", fill="y", padx=12)
-        self.host = tk.StringVar(value=self.saved_host)
-        ttk.Label(bottom, text="PS5 IP:").pack(side="left")
-        host_entry = ttk.Entry(bottom, textvariable=self.host, width=18)
-        host_entry.pack(side="left", padx=5)
-        host_entry.bind("<FocusOut>", lambda _event: self.save_settings())
-        ttk.Button(bottom, text="Build + Upload to FTP", command=self.build_upload).pack(side="left", padx=5)
-        ttk.Label(bottom, text="FTP port 2121").pack(side="left", padx=7)
-        remote = ttk.Frame(self, padding=(10, 0, 10, 6))
-        remote.pack(fill="x")
-        ttk.Label(remote, text="FTP destination path:").pack(side="left")
-        ttk.Entry(remote, textvariable=self.remote_path).pack(side="left", fill="x", expand=True, padx=6)
-        self.status = tk.StringVar(value="Ready")
-        ttk.Label(self, textvariable=self.status, anchor="w", padding=(10, 0, 10, 8)).pack(fill="x")
+    def draw_cover(self):
+        self.cover_photo = None
+        if self.cover_var.get():
+            try:
+                with Image.open(self.cover_var.get()) as image:
+                    image.thumbnail((84, 84), Image.Resampling.LANCZOS)
+                    self.cover_photo = ImageTk.PhotoImage(image.copy())
+            except (ValueError, OSError):
+                pass
+        self.art.configure(image=self.cover_photo or "", text="" if self.cover_photo else "♫")
+
+    def sort_queue(self, column):
+        self.sort_reverse = self.sort_col == column and not self.sort_reverse
+        self.sort_col = column
+        self.refresh()
+
+    def update_destination(self):
+        user = self.login.get("username") or "Anonymous"
+        self.destination.set(f"PS5 FTP   {self.host.get() or 'Set up connection'}:{self.port} · {user}\n{self.remote_path.get()}")
 
     def settings(self):
-        selected = filedialog.askdirectory(
-            title="Choose where generated song folders are saved",
-            initialdir=str(self.last_output_dir) if self.last_output_dir.exists() else str(Path.home()))
-        if selected:
+        dialog = tk.Toplevel(self)
+        dialog.title("Settings · Leonida MP3 Builder")
+        dialog.transient(self)
+        form = ttk.Frame(dialog, padding=16)
+        form.pack(fill="both", expand=True)
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text="PS5 FTP", font=("", 14, "bold")).grid(row=0, column=0, sticky="w")
+        def field(row, text, value, column=0, width=34, **options):
+            var = tk.StringVar(dialog, value=value)
+            ttk.Label(form, text=text).grid(row=row, column=column, sticky="w", padx=6)
+            entry = ttk.Entry(form, textvariable=var, width=width, **options)
+            entry.grid(row=row, column=column+1, sticky="ew", pady=3)
+            return var, entry
+
+        host, _ = field(1, "PS5 IP", self.host.get())
+        port, _ = field(1, "Port", str(self.port), column=2, width=6)
+        user, user_box = field(4, "Username", self.login.get("username", ""))
+        password, _ = field(5, "Password", self.login.get("password", ""), show="•")
+        anon = tk.BooleanVar(value=not user.get())
+        def login_mode():
+            user_box.configure(state="disabled" if anon.get() else "normal")
+        ttk.Checkbutton(form, text="Use anonymous login", variable=anon, command=login_mode).grid(row=3, column=1, sticky="w")
+        login_mode()
+        remember = tk.BooleanVar(value=bool(self.saved_login(host.get(), self.port)))
+        ttk.Checkbutton(form, text="Remember login securely", variable=remember,
+                        state="normal" if keyring else "disabled").grid(row=6, column=1, sticky="w")
+        # Never carry one console's password into a different endpoint.
+        def endpoint_changed(*_):
+            password.set("")
+            remember.set(False)
+        host.trace_add("write", endpoint_changed)
+        port.trace_add("write", endpoint_changed)
+        target, _ = field(7, "Remote music folder", self.remote_path.get())
+        output, _ = field(8, "Local build folder", str(self.last_output_dir))
+        def browse():
+            path = filedialog.askdirectory(parent=dialog, initialdir=output.get())
+            if path:
+                output.set(path)
+        ttk.Button(form, text="Browse…", command=browse).grid(row=8, column=2)
+        auto = tk.BooleanVar(value=self.auto_match.get())
+        new = tk.BooleanVar(value=self.only_new.get())
+        ttk.Checkbutton(form, text="Auto-match during build", variable=auto).grid(row=9, column=1, sticky="w")
+        ttk.Checkbutton(form, text="Upload missing files only", variable=new).grid(row=10, column=1, sticky="w")
+
+        def apply(test=False):
             try:
-                self.save_output_dir(selected)
-                self.status.set(f"Build folder: {self.last_output_dir}")
-            except OSError as e:
-                messagebox.showerror("Settings could not be saved", str(e))
+                address = host.get().strip()
+                number = int(port.get())
+                folder = target.get().strip()
+                if not 1 <= number <= 65535 or not folder.startswith("/") or not output.get().strip():
+                    raise ValueError("Enter a valid port, absolute FTP path and local build folder.")
+                name = "" if anon.get() else user.get().strip()
+                if not anon.get() and not name:
+                    raise ValueError("Enter a username or select anonymous login.")
+                if (test or remember.get()) and not address:
+                    raise ValueError("Enter the PS5 IP first.")
+                if test:
+                    with self.ftp_login(address, name, password.get(), number) as ftp:
+                        ftp.cwd(folder)
+                    messagebox.showinfo("Connection successful", f"Opened {folder} on {address}:{number}.", parent=dialog)
+                    return
+                login = {"username": name, "password": password.get()}
+                account = self.account_key(address, number)
+                if remember.get():
+                    keyring.set_password(KEYRING_SERVICE, account, json.dumps(login))
+                elif address and self.saved_login(address, number):
+                    keyring.delete_password(KEYRING_SERVICE, account)
+                self.host.set(address)
+                self.port, self.login = number, login
+                self.remote_path.set(folder)
+                self.auto_match.set(auto.get())
+                self.only_new.set(new.get())
+                self.save_output_dir(output.get().strip())
+                self.update_destination()
+                dialog.destroy()
+            except Exception as e:
+                messagebox.showerror("Connection test failed" if test else "Settings not saved", str(e), parent=dialog)
+
+        buttons = ttk.Frame(form)
+        buttons.grid(row=11, column=0, columnspan=3, sticky="ew", pady=(12, 0))
+        ttk.Button(buttons, text="Test connection", command=lambda: apply(True)).pack(side="left")
+        ttk.Button(buttons, text="Save settings", style="Accent.TButton", command=apply).pack(side="right")
+        ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right", padx=5)
+        dialog.grab_set()
+        self.wait_window(dialog)
 
     def add_songs(self):
         paths = filedialog.askopenfilenames(title="Select MP3 songs", filetypes=[("MP3 audio", "*.mp3")])
@@ -234,17 +383,23 @@ class App(tk.Tk):
 
     def refresh(self):
         self.table.delete(*self.table.get_children())
-        for i, s in enumerate(self.songs):
-            source_label = (f"Local build · {s['path'].parent.name}"
-                            if s["path"].name.lower() == "song.mp3" else s["path"].name)
+        term = self.filter.get().casefold().strip()
+        rows = [(i, s) for i, s in enumerate(self.songs)
+                if term in f"{s['title']} {s['artist']}".casefold()]
+        if self.sort_col:
+            rows.sort(key=lambda row: (bool(row[1]["cover"]) if self.sort_col == "cover"
+                                       else row[1][self.sort_col].casefold()), reverse=self.sort_reverse)
+        self.queue_heading.set(f"Build queue  /  {len(rows)}" + (f" of {len(self.songs)}" if term else ""))
+        for i, s in rows:
             self.table.insert("", "end", iid=str(i), values=(
-                source_label, s["title"], s["artist"], Path(s["cover"]).name if s["cover"] else "—"))
+                s["title"], s["artist"], "✓" if s["cover"] else "—"))
         if self.selected_song_path is not None:
             for i, song in enumerate(self.songs):
-                if song["path"].resolve() == self.selected_song_path.resolve():
+                if song["path"].resolve() == self.selected_song_path and self.table.exists(str(i)):
                     self.table.selection_set(str(i))
                     self.table.focus(str(i))
                     break
+        self.select_song()
 
     def current(self):
         selected = self.table.selection()
@@ -253,10 +408,6 @@ class App(tk.Tk):
             if 0 <= index < len(self.songs):
                 self.selected_song_path = self.songs[index]["path"].resolve()
                 return index
-        if self.selected_song_path is not None:
-            for index, song in enumerate(self.songs):
-                if song["path"].resolve() == self.selected_song_path.resolve():
-                    return index
         return None
 
     def select_song(self, _event=None):
@@ -266,6 +417,14 @@ class App(tk.Tk):
             self.title_var.set(s.get("_draft_title", s["title"]))
             self.artist_var.set(s.get("_draft_artist", s["artist"]))
             self.cover_var.set(s["cover"])
+            self.track_name.set(s["title"])
+            self.track_artist.set(s["artist"])
+        else:
+            self.track_name.set("Select a track")
+            self.track_artist.set("")
+            self.title_var.set("")
+            self.artist_var.set("")
+            self.cover_var.set("")
 
     def sync_selected_editor(self):
         i = self.current()
@@ -326,7 +485,7 @@ class App(tk.Tk):
         if p:
             self.songs[i]["cover"] = p
             self.cover_var.set(p)
-            self.table.set(str(i), "cover", Path(p).name)
+            self.table.set(str(i), "cover", "✓")
 
     def clear_cover(self):
         i = self.current()
@@ -544,24 +703,22 @@ class App(tk.Tk):
             return
         host = self.host.get().strip()
         if not host:
-            host = simpledialog.askstring("PS5 FTP", "PS5 IP address:")
+            self.settings()
+            host = self.host.get().strip()
         if not host:
             return
         target = self.remote_path.get().strip()
         if not target.startswith("/"):
             messagebox.showerror("Invalid FTP path", "Destination must be an absolute path beginning with /.")
             return
-        credentials = self.ftp_credentials(host)
-        if credentials is None:
-            return
-        user, password = credentials
+        user, password = self.login.get("username", ""), self.login.get("password", "")
         try:
-            self.status.set(f"Connecting to {host}:2121…")
+            self.status.set(f"Connecting to {host}:{self.port}…")
             self.update_idletasks()
-            with self.ftp_login(host, user, password) as ftp:
+            with self.ftp_login(host, user, password, self.port) as ftp:
                 remote_folders = self.remote_folders(ftp, target)
                 file_count, skipped, existing_count = self.upload_tree(
-                    ftp, root, target, host, remote_folders, only_new=self.only_new.get())
+                    ftp, root, target, self.account_key(host, self.port), remote_folders, only_new=self.only_new.get())
             self.status.set(
                 f"Upload complete: {file_count} uploaded, {skipped} existing files skipped; "
                 f"{existing_count} folders already existed.")
@@ -573,81 +730,23 @@ class App(tk.Tk):
             self.status.set("FTP upload failed.")
             messagebox.showerror("FTP upload failed", str(e))
 
-    def ftp_credentials(self, host):
-        dialog = tk.Toplevel(self)
-        dialog.title("FTP credentials")
-        dialog.transient(self)
-        dialog.resizable(False, False)
-        dialog.grab_set()
-        dialog.columnconfigure(1, weight=1)
-        saved = {}
-        if keyring is not None:
+    @staticmethod
+    def account_key(host, port):
+        return host if port == 2121 else f"{host}:{port}"
+
+    def saved_login(self, host, port):
+        if keyring and host:
             try:
-                stored = keyring.get_password(KEYRING_SERVICE, host)
-                if stored:
-                    saved = json.loads(stored)
-            except Exception:
-                saved = {}
-        ttk.Label(dialog, text="Username (blank for anonymous):").grid(row=0, column=0, sticky="w", padx=10, pady=(12, 4))
-        username = ttk.Entry(dialog, width=34)
-        username.grid(row=0, column=1, padx=10, pady=(12, 4))
-        username.insert(0, saved.get("username", ""))
-        ttk.Label(dialog, text="Password:").grid(row=1, column=0, sticky="w", padx=10, pady=4)
-        password = ttk.Entry(dialog, width=34, show="*")
-        password.grid(row=1, column=1, padx=10, pady=4)
-        password.insert(0, saved.get("password", ""))
-        remember = tk.BooleanVar(value=bool(saved))
-        remember_box = ttk.Checkbutton(
-            dialog, text="Remember securely in the OS credential store", variable=remember)
-        remember_box.grid(row=2, column=0, columnspan=2, sticky="w", padx=10, pady=6)
-        if keyring is None:
-            remember_box.state(["disabled"])
-            ttk.Label(dialog, text="Secure credential storage requires: pip install keyring",
-                      foreground="#a33").grid(row=3, column=0, columnspan=2, sticky="w", padx=10)
-        result = {"value": None}
-
-        def submit():
-            login = username.get()
-            secret = password.get()
-            if remember.get() and keyring is not None:
-                try:
-                    keyring.set_password(
-                        KEYRING_SERVICE, host,
-                        json.dumps({"username": login, "password": secret}))
-                except Exception as e:
-                    messagebox.showerror(
-                        "Could not save credentials securely",
-                        f"Credentials will be used for this connection only.\n\n{e}",
-                        parent=dialog)
-            elif not remember.get() and saved and keyring is not None:
-                try:
-                    keyring.delete_password(KEYRING_SERVICE, host)
-                except Exception:
-                    pass
-            result["value"] = (login, secret)
-            dialog.destroy()
-
-        def cancel():
-            dialog.destroy()
-
-        buttons = ttk.Frame(dialog)
-        buttons.grid(row=4, column=0, columnspan=2, sticky="e", padx=10, pady=10)
-        ttk.Button(buttons, text="Cancel", command=cancel).pack(side="right", padx=(6, 0))
-        ttk.Button(buttons, text="Connect", command=submit).pack(side="right")
-        dialog.bind("<Return>", lambda _event: submit())
-        dialog.bind("<Escape>", lambda _event: cancel())
-        dialog.update_idletasks()
-        dialog.lift()
-        dialog.attributes("-topmost", True)
-        dialog.after(400, lambda: dialog.attributes("-topmost", False) if dialog.winfo_exists() else None)
-        username.focus_set()
-        self.wait_window(dialog)
-        return result["value"]
+                stored = keyring.get_password(KEYRING_SERVICE, self.account_key(host, port))
+                return json.loads(stored) if stored else None
+            except (keyring.errors.KeyringError, ValueError):
+                pass
+        return None
 
     @staticmethod
-    def ftp_login(host, user, password):
+    def ftp_login(host, user, password, port=2121):
         ftp = ftplib.FTP()
-        ftp.connect(host, 2121, timeout=15)
+        ftp.connect(host, port, timeout=15)
         if user:
             ftp.login(user, password)
         else:
@@ -685,22 +784,20 @@ class App(tk.Tk):
     def show_remote_library(self):
         host = self.host.get().strip()
         if not host:
-            host = simpledialog.askstring("PS5 FTP", "PS5 IP address:", parent=self)
+            self.settings()
+            host = self.host.get().strip()
         if not host:
             return
         target = self.remote_path.get().strip()
         if not target.startswith("/"):
             messagebox.showerror("Invalid FTP path", "Destination must be an absolute path beginning with /.")
             return
-        credentials = self.ftp_credentials(host)
-        if credentials is None:
-            return
-        user, password = credentials
+        user, password = self.login.get("username", ""), self.login.get("password", "")
         ftp = None
         try:
             self.status.set(f"Reading PS5 library from {target}…")
             self.update_idletasks()
-            ftp = self.ftp_login(host, user, password)
+            ftp = self.ftp_login(host, user, password, self.port)
             ftp.sock.settimeout(300)
             names = sorted(self.remote_folders(ftp, target), key=str.casefold)
             action, selected_indices = self.show_checklist(

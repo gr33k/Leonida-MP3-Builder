@@ -39,8 +39,8 @@ Leonida Mod Menu and optionally sending them to a PS5 over FTP.
 - Network access to Deezer for online matching and cover lookup.
 - FTP access to the PS5 for remote listing, deletion, or upload.
 
-The GUI uses Python's standard library. Secure credential saving uses the
-`keyring` package; install it for source runs with:
+The Tkinter GUI uses Pillow for the selected track's artwork and `keyring`
+for secure credential storage. For source runs, install the dependencies:
 
 ```bash
 python -m pip install -r requirements.txt
@@ -68,13 +68,15 @@ Windows to produce a Windows executable; it is not a macOS binary.
 
 ## Use
 
-1. Add one or more MP3 files.
-2. Optionally select **Find metadata + covers for all**. Matching uses the
-   source filename and Deezer's public search API; verify results before use.
-3. Choose **Build folders…** to create the local files, or enter the PS5 IP
-   and select **Build + Upload to FTP**.
-4. Use **Settings…** to choose a different local output folder. The default is
-   `Documents/LeonidaPlayer`.
+1. Select **Add MP3s**. Filter the compact queue by title or artist, or
+   click a column heading to sort. Filtering changes the view, not the build.
+2. Select a track to see its artwork and edit the search title and artist.
+   Choose **Find metadata + cover** for that track or **Match all** for the queue.
+3. Open **Settings** (or click the FTP destination in the footer) to set
+   the PS5 IP, port, login and remote folder. **Test connection** checks that
+   the folder opens without uploading. Use **Save settings** to apply.
+4. Choose **Build locally** or **Build + upload**. The local output folder
+   defaults to `Documents/LeonidaPlayer` and can be changed in Settings.
 5. **Local builds…** and **PS5 library…** provide selectable lists for adding
    local songs back to the main list or deleting selected local/remote songs.
    Deletions ask for confirmation.
