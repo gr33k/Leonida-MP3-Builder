@@ -1,6 +1,6 @@
 # Leonida MP3 Builder
 
-Build a custom soundtrack for **Leonia Play**, the radio station option in the **Leonia Mod Menu**. Drop in your own MP3s, match their artwork, and send the finished music library to your PS5 over FTP. You can also build everything locally without a console connection.
+Build a custom soundtrack for **Leonida Play**, the radio station option in the **Leonida Mod Menu**. Drop in your own MP3s, match their artwork, and send the finished music library to your PS5 over FTP. You can also build everything locally without a console connection.
 
 **[Download for Windows](https://github.com/gr33k/Leonida-MP3-Builder/releases/download/v0.1.0/Leonida.MP3.Builder.exe)** · **[User manual](https://github.com/gr33k/Leonida-MP3-Builder/wiki/User-Manual)** · **[Release files](https://github.com/gr33k/Leonida-MP3-Builder/releases/tag/v0.1.0)**
 
@@ -11,7 +11,7 @@ Build a custom soundtrack for **Leonia Play**, the radio station option in the *
 1. Open the Windows EXE and choose **Add MP3s**. On macOS, [run from source](#run-from-source).
 2. Click **Match all**. Confident matches are applied automatically; uncertain ones go into a review dialog with artwork, artist, album and lyrics-edition labels.
 3. Click **Build locally** to create player-ready folders in `Documents/LeonidaPlayer`. To send them to the console, open **Settings**, enter the PS5 FTP connection, **Test connection**, save, then click **Build + upload**.
-4. On the PS5, select **Leonia Play** in the mod menu’s radio options.
+4. On the PS5, select **Leonida Play** in the mod menu’s radio options.
 
 ## What you can do
 

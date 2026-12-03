@@ -1,6 +1,6 @@
-# Leonia Play: user manual
+# Leonida Play: user manual
 
-Use **Leonida MP3 Builder** to prepare tracks for the **Leonia Play** radio station in the Leonia Mod Menu. The builder runs on your computer; the console reads the finished song folders.
+Use **Leonida MP3 Builder** to prepare tracks for the **Leonida Play** radio station in the Leonida Mod Menu. The builder runs on your computer; the console reads the finished song folders.
 
 ## Build a library
 
