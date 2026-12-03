@@ -27,6 +27,56 @@ MAX_MP3 = 64 * 1024 * 1024
 INVALID = re.compile(r'[\\/:"*?<>|]')
 KEYRING_SERVICE = "Leonida MP3 Builder FTP"
 
+def search_tracks(term):
+    query = urllib.parse.urlencode({"q": term})
+    request = urllib.request.Request("https://api.deezer.com/search?" + query,
+                                     headers={"User-Agent": "LeonidaPlayerBuilder/1.0"})
+    with urllib.request.urlopen(request, timeout=12) as response:
+        payload = json.load(response)
+    if "error" in payload:
+        raise ValueError(f"Deezer search failed: {payload['error'].get('message', 'unknown error')}")
+    return payload["data"]
+
+
+def find_recording(title, artist, original_query):
+    def normalized(value):
+        return "".join(c for c in value.casefold() if c.isalnum())
+
+    # Try the original first: numbers and words like "Live" can be part of a title.
+    clean = re.sub(r"^(?:track\s*)?\d{1,2}[\s._-]+", "", title, flags=re.I)
+    clean = re.sub(r"\s*[\[( -]*(?:official (?:music )?(?:video|audio)|lyrics? video|320\s*kbps)[\]) ]*$",
+                   "", clean, flags=re.I)
+    parts = re.split(r"\s+[\[(]?(?:feat(?:uring)?|ft)\.?\s+", clean, maxsplit=1, flags=re.I)
+    base = parts[0].strip() or title
+    guests = parts[1].strip("()[] ") if len(parts) > 1 else ""
+    main_artist = re.split(r"\s+[\[(]?(?:feat(?:uring)?|ft)\.?\s+", artist, maxsplit=1, flags=re.I)[0]
+    attempts = [(original_query, title)]
+    if guests:
+        first_guest = re.split(r"[,;&]|\s+and\s+", guests, maxsplit=1, flags=re.I)[0].split()
+        for length in (2, 1):
+            attempts.append((" ".join(filter(None, [base, main_artist, *first_guest[:length]])), base))
+    attempts.append((" ".join(filter(None, [base, main_artist])), base))
+    seen = set()
+    for query, expected in attempts:
+        if not query or query in seen:
+            continue
+        seen.add(query)
+        candidates = []
+        for item in search_tracks(query):
+            performer = item["artist"]["name"]
+            if main_artist and normalized(performer) not in (normalized(artist), normalized(main_artist)):
+                continue
+            score = difflib.SequenceMatcher(None, normalized(expected), normalized(item["title"])).ratio()
+            if score >= 0.87 and item.get("album", {}).get("cover_xl"):
+                candidates.append((score, performer, item))
+        if candidates:
+            best = max(candidates, key=lambda candidate: candidate[0])
+            if not artist and any(name != best[1] and score >= best[0] - 0.03
+                                  for score, name, _ in candidates):
+                continue
+            return best[2]
+    raise ValueError(f"No confident match for “{original_query}”. Try entering the main artist.")
+
 
 def safe_name(value):
     # Keep readable words, but remove punctuation that creates odd folder names.
@@ -384,6 +434,8 @@ class App(tk.Tk):
             artist, title = ("", stem)
             if " - " in stem:
                 artist, title = stem.split(" - ", 1)
+                if artist.strip().isdigit():
+                    artist, title = "", title
             self.songs.append({"path": p, "title": safe_name(title) or "Untitled",
                                "artist": artist, "cover": "", "matched": False})
         self.refresh()
@@ -564,29 +616,8 @@ class App(tk.Tk):
 
     @staticmethod
     def lookup_song(song, filename):
-        query = urllib.parse.urlencode({"q": filename})
-        url = "https://api.deezer.com/search?" + query
-        request = urllib.request.Request(url, headers={"User-Agent": "LeonidaPlayerBuilder/1.0"})
-        with urllib.request.urlopen(request, timeout=12) as response:
-            results = json.loads(response.read().decode("utf-8")).get("data", [])
-        if not results:
-            raise ValueError(f"No online match for “{filename}”.")
-        def normalized(value):
-            return re.sub(r"[^a-z0-9]+", "", value.lower())
-
-        title_query = normalized(song.get("_draft_title", song.get("title", "")))
-        artist_query = normalized(song.get("_draft_artist", song.get("artist", "")))
-
-        def match_score(item):
-            title = normalized(item.get("title", ""))
-            artist = normalized(item.get("artist", {}).get("name", ""))
-            title_score = difflib.SequenceMatcher(None, title_query, title).ratio() if title_query else 0
-            artist_score = difflib.SequenceMatcher(None, artist_query, artist).ratio() if artist_query else 0
-            return 0.8 * title_score + 0.2 * artist_score
-
-        match = max(results, key=match_score)
-        if title_query and match_score(match) < 0.5:
-            raise ValueError("Online results did not closely match this song's title. Choose a cover manually.")
+        match = find_recording(song.get("_draft_title", song["title"]),
+                               song.get("_draft_artist", song["artist"]), filename)
         title = safe_name(match.get("title", "")) or song["title"]
         artist = match.get("artist", {}).get("name", "").strip() or song["artist"]
         art_url = match.get("album", {}).get("cover_xl")

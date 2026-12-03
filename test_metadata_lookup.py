@@ -1,0 +1,31 @@
+import unittest
+from unittest.mock import patch
+
+from leonida_player_tool import find_recording
+
+
+def recording(title, artist):
+    return {"title": title, "artist": {"name": artist}, "album": {"cover_xl": "cover"}}
+
+
+class MetadataSearchTests(unittest.TestCase):
+    @patch("leonida_player_tool.search_tracks")
+    def test_track_number_and_feature_credit(self, search):
+        title = "04 Red Cup feat T-Pain Kid Ink BoB"
+        track = recording("Red Cup", "E-40")
+        search.side_effect = lambda query: [track] if query == "Red Cup T-Pain" else []
+        self.assertEqual(find_recording(title, "", title), track)
+
+    @patch("leonida_player_tool.search_tracks")
+    def test_ambiguous_title_does_not_pick_first_artist(self, search):
+        search.return_value = [recording("Red Cup", "Other"), recording("Red Cup", "E-40")]
+        with self.assertRaises(ValueError):
+            find_recording("Red Cup", "", "Red Cup")
+        self.assertEqual(find_recording("Red Cup", "E-40", "Red Cup E-40")["artist"]["name"], "E-40")
+
+    @patch("leonida_player_tool.search_tracks")
+    def test_real_numeric_title_kept(self, search):
+        track = recording("99 Problems", "Jay-Z")
+        search.return_value = [track]
+        self.assertEqual(find_recording("99 Problems", "Jay-Z", "99 Problems Jay-Z"), track)
+        search.assert_called_once_with("99 Problems Jay-Z")
