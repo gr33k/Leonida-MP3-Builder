@@ -2,6 +2,7 @@
 """Build and optionally FTP-upload Leonida Player song folders."""
 
 import ftplib
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import difflib
 import json
@@ -44,6 +45,17 @@ class MatchChoices(ValueError):
     def __init__(self, query, choices):
         super().__init__(f"Review possible matches for {query}")
         self.choices = choices
+
+
+@lru_cache(maxsize=96)
+def recording_thumbnail(url):
+    with urllib.request.urlopen(url, timeout=8) as response:
+        data = response.read(10 * 1024 * 1024 + 1)
+    if len(data) > 10 * 1024 * 1024:
+        raise ValueError("Preview exceeds 10 MB.")
+    with Image.open(io.BytesIO(data)) as image:
+        image.thumbnail((144, 144), Image.Resampling.LANCZOS)
+        return image.convert("RGB")
 
 
 @lru_cache(maxsize=512)
@@ -760,38 +772,63 @@ class App(tk.Tk):
         dialog.transient(self)
         body = ttk.Frame(dialog, padding=14)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text=song["path"].name, wraplength=570).pack(anchor="w")
+        source = song["path"]
+        ttk.Label(body, text=source.parent.name if source.name == "song.mp3" else source.name,
+                  wraplength=570).pack(anchor="w")
         ttk.Label(body, text=("Choose a recording. Your existing cover will be kept."
                              if keep_covers and song.get("cover") and Path(song["cover"]).is_file()
                              else "Choose a recording and album for the cover.")).pack(anchor="w", pady=6)
-        table = ttk.Treeview(body, columns=("title", "artist", "album"), show="headings",
-                             selectmode="browse", height=len(choices))
-        for name, width in (("title", 175), ("artist", 130), ("album", 250)):
+        table = ttk.Treeview(body, columns=("title", "artist", "album", "lyrics"), show="tree headings",
+                             style="Library.Treeview", selectmode="browse", height=len(choices))
+        table.column("#0", width=36, stretch=False)
+        table.heading("#0", text="Art")
+        for name, width in (("title", 175), ("artist", 130), ("album", 250), ("lyrics", 90)):
             table.heading(name, text=name.title(), anchor="w")
             table.column(name, width=width)
         for i, item in enumerate(choices):
-            table.insert("", "end", iid=str(i), values=(item["title"], item["artist"]["name"], item["album"]["title"]))
+            explicit = item.get("explicit_lyrics")
+            lyrics = "—" if explicit is None else ("Explicit" if explicit else "Non-explicit")
+            table.insert("", "end", iid=str(i), values=(item["title"], item["artist"]["name"], item["album"]["title"], lyrics))
         table.pack(fill="both", expand=True)
         table.selection_set("0")
         table.focus("0")
-        preview = ttk.Label(body)
-        preview.pack(anchor="w")
-        def preview_art():
-            album = choices[int(table.selection()[0])]["album"]
-            url = album.get("cover_medium") or album["cover_xl"]
-            try:
-                with urllib.request.urlopen(url, timeout=8) as response:
-                    data = response.read(10 * 1024 * 1024 + 1)
-                if len(data) > 10 * 1024 * 1024:
-                    raise ValueError("Preview exceeds 10 MB.")
-                with Image.open(io.BytesIO(data)) as image:
-                    image.thumbnail((128, 128), Image.Resampling.LANCZOS)
-                    preview.photo = ImageTk.PhotoImage(image.copy())
-                preview.configure(image=preview.photo)
-            except (OSError, ValueError) as e:
-                preview.configure(image="", text=f"Preview unavailable: {e}")
-        table.bind("<<TreeviewSelect>>", lambda _: preview.configure(image="", text=""))
-        ttk.Button(body, text="Preview cover", command=preview_art).pack(side="left", pady=8)
+        panel = ttk.Frame(body, height=152)
+        panel.pack(fill="x", pady=6)
+        preview = ttk.Label(panel, anchor="w")
+        preview.place(x=0, y=0, relheight=1, relwidth=1)
+        urls = [item["album"].get("cover_medium") or item["album"]["cover_xl"] for item in choices]
+        workers = ThreadPoolExecutor(max_workers=3)
+        pending = {url: workers.submit(recording_thumbnail, url) for url in dict.fromkeys(urls)}
+        photos = {}
+        icons = {}
+        def show_preview(_event=None):
+            selected = table.selection()
+            if selected:
+                url = urls[int(selected[0])]
+                photo = photos.get(url)
+                text = "Loading cover…" if url in pending else "Cover unavailable"
+                preview.configure(image=photo or "", text="" if photo else text)
+        def collect():
+            for url, future in list(pending.items()):
+                if not future.done():
+                    continue
+                del pending[url]
+                try:
+                    image = future.result()
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    continue
+                photos[url] = ImageTk.PhotoImage(image, master=dialog)
+                small = image.copy()
+                small.thumbnail((22, 22), Image.Resampling.LANCZOS)
+                icons[url] = ImageTk.PhotoImage(small, master=dialog)
+                for i, row_url in enumerate(urls):
+                    if row_url == url:
+                        table.item(str(i), image=icons[url])
+            show_preview()
+            if pending:
+                dialog.after(75, collect)
+        table.bind("<<TreeviewSelect>>", show_preview)
+        collect()
         answer = []
         def accept():
             if table.selection():
@@ -800,7 +837,10 @@ class App(tk.Tk):
         ttk.Button(body, text="Use selected recording", command=accept, style="Accent.TButton").pack(side="right", pady=8)
         ttk.Button(body, text="Skip", command=dialog.destroy).pack(side="right", padx=6)
         dialog.grab_set()
-        self.wait_window(dialog)
+        try:
+            self.wait_window(dialog)
+        finally:
+            workers.shutdown(wait=False, cancel_futures=True)
         return answer[0] if answer else None
 
     def match_pending(self, pending, keep_covers=True):
