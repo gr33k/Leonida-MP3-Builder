@@ -530,7 +530,7 @@ class App(tk.Tk):
                 continue
             try:
                 ftp.cwd(name)
-                folders.add(name.casefold())
+                folders.add(name)
                 ftp.cwd(target)
             except ftplib.error_perm:
                 try:
@@ -560,7 +560,7 @@ class App(tk.Tk):
             self.update_idletasks()
             ftp = self.ftp_login(host, user, password)
             ftp.sock.settimeout(300)
-            names = sorted(self.remote_folders(ftp, target))
+            names = sorted(self.remote_folders(ftp, target), key=str.casefold)
             action, selected_indices = self.show_checklist(
                 f"PS5 library — {host}", names,
                 f"{len(names)} remote song folders at {target}. Check songs to delete.",
@@ -716,7 +716,7 @@ class App(tk.Tk):
         # This avoids accidentally creating /data/data/... on chrooted FTP servers.
         ftp.cwd(target)
         folders = [folder for folder in sorted(root.iterdir()) if folder.is_dir()]
-        remote_folders = remote_folders or set()
+        remote_folders = {name.casefold() for name in (remote_folders or set())}
         existing_count = sum(folder.name.casefold() in remote_folders for folder in folders)
         total = sum(1 for folder in folders for file in folder.iterdir() if file.is_file())
         sent = 0
