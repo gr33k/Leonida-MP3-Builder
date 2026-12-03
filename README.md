@@ -1,10 +1,10 @@
 # Leonida MP3 Builder
 
 A small Windows/macOS desktop utility for preparing music folders for the
-Leonida Player mod and optionally sending them to a PS5 over FTP.
+Leonida Mod Menu and optionally sending them to a PS5 over FTP.
 
 > **Compatibility note:** This is a community utility for files used by the
-> Leonida Player mod. It is not affiliated with Rockstar Games or the PS5
+> Leonida Mod Menu. It is not affiliated with Rockstar Games or the PS5
 > platform. Credit for the Leonida Menu goes to **AlexZero**.
 
 ## Features
@@ -26,7 +26,7 @@ Leonida Player mod and optionally sending them to a PS5 over FTP.
 - Browse the PS5 music folders and delete selected songs.
 - Upload over FTP to `/data/leonida/player` on port `2121`; the destination
   path and PS5 IP are editable. Uploads update changed files, skip unchanged
-  files, or can be limited to song folders that do not already exist.
+  files, or can be limited to song folders that do not already exist. (Drakmor FTP recommended)
 - Remembers the output folder and PS5 IP locally.
 
 ## Requirements
