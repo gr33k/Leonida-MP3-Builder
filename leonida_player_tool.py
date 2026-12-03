@@ -52,7 +52,7 @@ def album_details(album_id):
         return json.load(response)
 
 
-def find_recording(title, artist, original_query, album_hint=""):
+def find_recording(title, artist, original_query, album_hint="", review_every=False):
     def normalized(value):
         return "".join(c for c in value.casefold() if c.isalnum())
 
@@ -96,26 +96,36 @@ def find_recording(title, artist, original_query, album_hint=""):
             score = difflib.SequenceMatcher(None, normalized(expected), normalized(item["title"])).ratio()
             if score < 0.65 or not item.get("album", {}).get("cover_xl"):
                 continue
-            album_name = normalized(item["album"].get("title", ""))
-            album_bonus = 0.08 if album and normalized(album) == album_name else 0
-            rank = score + album_bonus
-            key = normalized(performer), normalized(item["title"]), album_name
+            release = item["album"]
+            key = normalized(performer), normalized(item["title"]), release.get("id") or release.get("title", "")
+            rank = score
             if key not in possible or rank > possible[key][0]:
                 possible[key] = (rank, item)
         ranked = sorted(possible.values(), key=lambda entry: entry[0], reverse=True)
-        if ranked and ranked[0][0] >= 0.87:
+        if ranked and ranked[0][0] >= 0.90:
             best_score, best = ranked[0]
             identity = (normalized(best["artist"]["name"]), normalized(best["title"]))
             if all((normalized(other["artist"]["name"]), normalized(other["title"])) == identity
                    or score < best_score - 0.03 for score, other in ranked[1:]):
                 close = [item for score, item in ranked if score >= best_score - 0.03]
-                if album and normalized(best["album"].get("title", "")) == normalized(album):
-                    return best
-                if len(close) == 1 and not album:
-                    return best
-                if not album:
+                def edition(option):
+                    return bool(re.search(r"\b(deluxe|expanded|anniversary|remaster(?:ed)?|reissue)\b",
+                                          option["album"].get("title", ""), re.I))
+
+                # Consider standard editions first, even when the source file
+                # names a deluxe release. Keep alternative releases for review.
+                ordered = sorted(close, key=lambda opt: (
+                    edition(opt), normalized(opt["album"].get("title", "")) != normalized(album)))
+                preferred = None
+                hinted = [opt for opt in ordered if album and not edition(opt)
+                          and normalized(opt["album"].get("title", "")) == normalized(album)]
+                if len(hinted) == 1:
+                    preferred = hinted[0]
+                elif len(ordered) == 1 and not album:
+                    preferred = ordered[0]
+                else:
                     originals = []
-                    for option in close[:6]:
+                    for option in (hinted or ordered)[:8]:
                         if not option["album"].get("id"):
                             continue
                         try:
@@ -125,10 +135,14 @@ def find_recording(title, artist, original_query, album_hint=""):
                         if (details.get("record_type") == "album"
                                 and normalized(details.get("artist", {}).get("name", "")) == identity[0]
                                 and details.get("release_date")):
-                            originals.append((details["release_date"], option))
+                            originals.append((edition(option), details["release_date"], option))
                     if originals:
-                        return min(originals, key=lambda pair: pair[0])[1]
-                    break
+                        preferred = min(originals, key=lambda record: record[:2])[2]
+                if preferred:
+                    if review_every:
+                        alternatives = [item for _, item in ranked if item is not preferred]
+                        raise MatchChoices(original_query, [preferred, *alternatives[:7]])
+                    return preferred
     if possible:
         raise MatchChoices(original_query, [item for _, item in ranked[:8]])
     raise ValueError(f"No confident match for “{original_query}”. Try entering the main artist.")
@@ -225,6 +239,7 @@ class App(tk.Tk):
         self.saved_settings["output_dir"] = str(self.last_output_dir)
         self.saved_settings.update(ftp_port=self.port, remote_path=self.remote_path.get())
         self.saved_settings.update(only_new=self.only_new.get(), auto_match=self.auto_match.get())
+        self.saved_settings["review_every"] = self.review_every.get()
         self.saved_settings["ps5_host"] = self.host.get().strip() if hasattr(self, "host") else self.saved_host
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         self.config_path.write_text(
@@ -370,6 +385,8 @@ class App(tk.Tk):
         ttk.Button(images, text="Choose image…", command=self.choose_cover).pack(side="left")
         ttk.Button(images, text="Remove cover", command=self.clear_cover).pack(side="left", padx=5)
         label(edit, "Edit the search fields, then find a match.\nBuild also saves your manual edits.").pack(anchor="w", pady=7)
+        self.review_every = tk.BooleanVar(value=self.saved_settings.get("review_every", False))
+        ttk.Checkbutton(edit, text="Review every match", variable=self.review_every).pack(anchor="w")
         self.cover_var.trace_add("write", lambda *_: self.draw_cover())
 
     def draw_cover(self):
@@ -656,7 +673,7 @@ class App(tk.Tk):
         song["_draft_artist"] = artist_input
         try:
             self.progress("Searching for metadata and cover…")
-            self.lookup_song(query_song, self.lookup_term(query_song))
+            self.lookup_song(query_song, self.lookup_term(query_song), review_every=self.review_every.get())
             song.update(title=query_song["title"], artist=query_song["artist"],
                         cover=query_song["cover"], matched=True)
             song.pop("_draft_title", None)
@@ -696,7 +713,7 @@ class App(tk.Tk):
         return path.stem
 
     @staticmethod
-    def lookup_song(song, filename, keep_covers=False):
+    def lookup_song(song, filename, keep_covers=False, review_every=False):
         segments = re.split(r"\s+[-–—]\s+", song["path"].stem)
         if re.fullmatch(r"\d{2,3}\s*kbps", segments[-1], re.I):
             segments.pop()
@@ -704,7 +721,7 @@ class App(tk.Tk):
             segments.pop(0)
         album_hint = segments[-1] if len(segments) >= 3 else ""
         match = find_recording(song.get("_draft_title", song["title"]),
-                               song.get("_draft_artist", song["artist"]), filename, album_hint)
+                               song.get("_draft_artist", song["artist"]), filename, album_hint, review_every)
         App.apply_recording(song, match, keep_covers)
 
     @staticmethod
@@ -733,14 +750,16 @@ class App(tk.Tk):
         write_cover(image, cover_path)
         return cover_path
 
-    def choose_recording(self, song, choices):
+    def choose_recording(self, song, choices, position="", keep_covers=False):
         dialog = tk.Toplevel(self)
-        dialog.title("Choose a recording")
+        dialog.title(f"Choose a recording{position}")
         dialog.transient(self)
         body = ttk.Frame(dialog, padding=14)
         body.pack(fill="both", expand=True)
         ttk.Label(body, text=song["path"].name, wraplength=570).pack(anchor="w")
-        ttk.Label(body, text="Select the recording and album for this cover.").pack(anchor="w", pady=6)
+        ttk.Label(body, text=("Choose a recording. Your existing cover will be kept."
+                             if keep_covers and song.get("cover") and Path(song["cover"]).is_file()
+                             else "Choose a recording and album for the cover.")).pack(anchor="w", pady=6)
         table = ttk.Treeview(body, columns=("title", "artist", "album"), show="headings",
                              selectmode="browse", height=len(choices))
         for name, width in (("title", 175), ("artist", 130), ("album", 250)):
@@ -749,6 +768,26 @@ class App(tk.Tk):
         for i, item in enumerate(choices):
             table.insert("", "end", iid=str(i), values=(item["title"], item["artist"]["name"], item["album"]["title"]))
         table.pack(fill="both", expand=True)
+        table.selection_set("0")
+        table.focus("0")
+        preview = ttk.Label(body)
+        preview.pack(anchor="w")
+        def preview_art():
+            album = choices[int(table.selection()[0])]["album"]
+            url = album.get("cover_medium") or album["cover_xl"]
+            try:
+                with urllib.request.urlopen(url, timeout=8) as response:
+                    data = response.read(10 * 1024 * 1024 + 1)
+                if len(data) > 10 * 1024 * 1024:
+                    raise ValueError("Preview exceeds 10 MB.")
+                with Image.open(io.BytesIO(data)) as image:
+                    image.thumbnail((128, 128), Image.Resampling.LANCZOS)
+                    preview.photo = ImageTk.PhotoImage(image.copy())
+                preview.configure(image=preview.photo)
+            except (OSError, ValueError) as e:
+                preview.configure(image="", text=f"Preview unavailable: {e}")
+        table.bind("<<TreeviewSelect>>", lambda _: preview.configure(image="", text=""))
+        ttk.Button(body, text="Preview cover", command=preview_art).pack(side="left", pady=8)
         answer = []
         def accept():
             if table.selection():
@@ -767,13 +806,14 @@ class App(tk.Tk):
             self.progress(f"Matching tracks · {n} of {len(pending)} checked", n, len(pending))
             self.status.set(f"Searching: {song['path'].name}")
             try:
-                self.lookup_song(song, self.lookup_term(song), keep_covers)
+                self.lookup_song(song, self.lookup_term(song), keep_covers, self.review_every.get())
             except MatchChoices as e:
                 review.append((song, e.choices))
             except Exception as e:
                 failures.append(f"{song['path'].name}: {e}")
-        for song, choices in review:
-            selected = self.choose_recording(song, choices)
+        for n, (song, choices) in enumerate(review, 1):
+            self.progress(f"Reviewing matches · {n} of {len(review)}", n - 1, len(review))
+            selected = self.choose_recording(song, choices, f" · {n} of {len(review)}", keep_covers)
             if selected is None:
                 failures.append(f"{song['path'].name}: skipped")
                 continue

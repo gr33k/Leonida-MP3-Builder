@@ -9,6 +9,21 @@ def recording(title, artist):
 
 
 class MetadataSearchTests(unittest.TestCase):
+    @patch("leonida_player_tool.album_details")
+    @patch("leonida_player_tool.search_tracks")
+    def test_every_match_review_prefers_original_and_keeps_alternatives(self, search, details):
+        choices = []
+        for i, name in enumerate(("Hip Hop 2000", "Country Grammar (Deluxe Edition)", "Country Grammar")):
+            track = recording("Ride Wit Me", "Nelly")
+            track["album"].update(id=i+1, title=name)
+            choices.append(track)
+        search.return_value = choices
+        details.side_effect = lambda i: dict(record_type="album", release_date="2000-01-01",
+                                              artist={"name": "Various Artists" if i == 1 else "Nelly"})
+        with self.assertRaises(MatchChoices) as result:
+            find_recording("Ride Wit Me", "Nelly", "Ride Wit Me Nelly", review_every=True)
+        self.assertEqual(result.exception.choices, [choices[2], choices[0], choices[1]])
+
     @patch("leonida_player_tool.search_tracks")
     def test_album_rip_beats_first_compilation(self, search):
         compilation = recording("Ride Wit Me", "Nelly")
