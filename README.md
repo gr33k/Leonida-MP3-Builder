@@ -47,6 +47,16 @@ On Windows, install Python from [python.org](https://www.python.org/downloads/)
 and enable **tcl/tk and IDLE** in the installer. On macOS, use a Python
 installation that includes Tkinter.
 
+### Build a Windows executable
+
+```bash
+python -m pip install pyinstaller
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name "Leonida MP3 Builder" leonida_player_tool.py
+```
+
+The executable is written to `dist/Leonida MP3 Builder.exe`. Build it on
+Windows to produce a Windows executable; it is not a macOS binary.
+
 ## Use
 
 1. Add one or more MP3 files.
@@ -75,4 +85,3 @@ is not affiliated with this utility.
 
 - `leonida_player_tool.py` — GUI application
 - `README.md` — setup and feature guide
-
