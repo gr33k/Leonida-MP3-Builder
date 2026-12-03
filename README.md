@@ -60,7 +60,7 @@ installation that includes Tkinter.
 
 ```bash
 python -m pip install -r requirements.txt pyinstaller
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name "Leonida MP3 Builder" --collect-all keyring --copy-metadata keyring --copy-metadata jaraco.classes --copy-metadata jaraco.functools --copy-metadata jaraco.context leonida_player_tool.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name "Leonida MP3 Builder" --icon assets/leonida.ico --add-data "assets/leonida.ico:assets" --collect-all keyring --copy-metadata keyring --copy-metadata jaraco.classes --copy-metadata jaraco.functools --copy-metadata jaraco.context leonida_player_tool.py
 ```
 
 The executable is written to `dist/Leonida MP3 Builder.exe`. Build it on

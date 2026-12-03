@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import struct
+import sys
 import tkinter as tk
 import urllib.parse
 import urllib.request
@@ -18,6 +19,7 @@ except ImportError:
     keyring = None
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import font as tkfont
 from PIL import Image, ImageTk
 
 MAX_SONGS = 256
@@ -72,7 +74,19 @@ def cover_dimensions(path):
 
 class App(tk.Tk):
     def __init__(self):
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Gr33k.LeonidaMP3Builder")
         super().__init__()
+        if sys.platform == "win32":
+            for name in ("TkDefaultFont", "TkTextFont", "TkHeadingFont"):
+                tkfont.nametofont(name).configure(family="Segoe UI", size=10)
+        icon = Path(__file__).resolve().parent / "assets" / "leonida.ico"
+        with Image.open(icon) as artwork:
+            self.brand = ImageTk.PhotoImage(artwork.resize((32, 32), Image.Resampling.LANCZOS))
+            self.iconphoto(True, self.brand)
+        if sys.platform == "win32":
+            self.iconbitmap(default=str(icon))
         self.title("Leonida MP3 Builder")
         self.geometry("930x570")
         self.minsize(760, 430)
@@ -145,9 +159,15 @@ class App(tk.Tk):
         style.configure("Accent.TButton", background=coral, foreground="#291b22")
         style.map("Accent.TButton", background=[("active", "#ffb5ab")])
         style.configure("TEntry", fieldbackground=bg, insertcolor=ink, padding=5)
-        style.configure("Treeview", background=bg, fieldbackground=bg, rowheight=25)
+        style.configure("Treeview", background=bg, fieldbackground=bg, rowheight=26,
+                        borderwidth=0, relief="flat")
         style.map("Treeview", background=[("selected", "#553549")], foreground=[("selected", "white")])
-        style.configure("Treeview.Heading", background=bar, foreground="#c8bdce", padding=4)
+        style.configure("Treeview.Heading", background=bar, foreground="#c8bdce", padding=5, relief="flat")
+        style.configure("Library.Treeview", rowheight=36)
+        style.configure("Danger.TButton", background="#472833", foreground="#ffc5cb")
+        style.map("Danger.TButton", background=[("active", "#643343")])
+        style.configure("Vertical.TScrollbar", background="#504455", troughcolor=bg,
+                        arrowcolor="#c8bdce", borderwidth=0)
         style.configure("TCheckbutton", background=panel)
         style.map("TCheckbutton", background=[("active", panel)])
         self.geometry("980x620")
@@ -158,7 +178,7 @@ class App(tk.Tk):
 
         header = tk.Frame(self, bg=bar, padx=14, pady=8)
         header.pack(fill="x")
-        tk.Label(header, text="♫", bg="#a74977", fg="white", padx=7, font=("", 15)).pack(side="left")
+        tk.Label(header, image=self.brand, bg=bar).pack(side="left")
         label(header, "Leonida MP3 Builder", font=("", 14, "bold")).pack(side="left", padx=8)
         ttk.Button(header, text="⚙ Settings", command=self.settings).pack(side="right")
         nav = tk.Frame(self, bg=bar, padx=14, pady=4)
@@ -207,8 +227,8 @@ class App(tk.Tk):
                                   selectmode="browse", height=5, yscrollcommand=scroll.set)
         scroll.configure(command=self.table.yview)
         for col, text, width in (("title", "Title", 190), ("artist", "Artist", 115), ("cover", "Art", 45)):
-            self.table.heading(col, text=text, command=lambda c=col: self.sort_queue(c))
-            self.table.column(col, width=width, anchor="w")
+            self.table.heading(col, text=text, anchor="w", command=lambda c=col: self.sort_queue(c))
+            self.table.column(col, width=width, anchor="w", stretch=col != "cover")
         self.table.pack(fill="both", expand=True)
         self.table.bind("<<TreeviewSelect>>", self.select_song)
 
@@ -217,10 +237,10 @@ class App(tk.Tk):
         tk.Label(edit, text="SELECTED TRACK", fg=coral, bg=panel).pack(anchor="w")
         hero = tk.Frame(edit, bg=panel)
         hero.pack(fill="x", pady=10)
-        self.art = tk.Label(hero, text="♫", bg="#38303f", fg=coral, font=("", 22))
         artbox = tk.Frame(hero, width=84, height=84, bg=panel)
         artbox.pack(side="left", padx=(0, 10))
-        self.art.place(in_=artbox, relwidth=1, relheight=1)
+        self.art = tk.Label(artbox, text="No cover", bg="#38303f", fg=coral)
+        self.art.place(relwidth=1, relheight=1)
         self.track_name = tk.StringVar(value="Select a track")
         self.track_artist = tk.StringVar()
         tk.Label(hero, textvariable=self.track_name, wraplength=180, justify="left", bg=panel,
@@ -253,7 +273,7 @@ class App(tk.Tk):
                     self.cover_photo = ImageTk.PhotoImage(image.copy())
             except (ValueError, OSError):
                 pass
-        self.art.configure(image=self.cover_photo or "", text="" if self.cover_photo else "♫")
+        self.art.configure(image=self.cover_photo or "", text="" if self.cover_photo else "No cover")
 
     def sort_queue(self, column):
         self.sort_reverse = self.sort_col == column and not self.sort_reverse
@@ -802,7 +822,7 @@ class App(tk.Tk):
             names = sorted(self.remote_folders(ftp, target), key=str.casefold)
             action, selected_indices = self.show_checklist(
                 f"PS5 library — {host}", names,
-                f"{len(names)} remote song folders at {target}. Check songs to delete.",
+                f"{host}:{self.port}   ·   {target}",
                 "from PS5")
             selected = [names[n] for n in selected_indices]
             if action == "delete" and selected and messagebox.askyesno(
@@ -846,39 +866,29 @@ class App(tk.Tk):
             messagebox.showinfo("Local builds", f"No built song folders found at:\n{root}")
             return
         folders = [p for p in sorted(root.iterdir()) if p.is_dir() and (p / "song.mp3").is_file()]
-        labels = []
+        tracks = []
         for folder in folders:
-            title = folder.name
-            info = folder / "info.json"
             try:
-                title = json.loads(info.read_text(encoding="utf-8")).get("title", title)
+                info = json.loads((folder / "info.json").read_text(encoding="utf-8"))
             except (OSError, ValueError, TypeError):
-                pass
-            labels.append(f"{title}  —  {folder.name}")
+                info = {}
+            if not isinstance(info, dict):
+                info = {}
+            cover = next((p for p in (folder / "cover.jpg", folder / "cover.jpeg", folder / "cover.png")
+                          if p.is_file()), None)
+            tracks.append(dict(path=folder / "song.mp3", title=info.get("title") or folder.name,
+                               artist=info.get("artist") or "", cover=str(cover) if cover else "", matched=True))
         action, selected_indices = self.show_checklist(
-            "Local builds", labels,
-            f"{len(folders)} built song folders in {root}. Check songs to delete.",
-            "locally", "Add to main song list")
+            "Local builds", [s["title"] for s in tracks], str(root),
+            "locally", "Add to queue", tracks)
         selected = [folders[n] for n in selected_indices]
         if action == "add":
             added = 0
-            for folder in selected:
-                mp3 = folder / "song.mp3"
-                if any(song["path"].resolve() == mp3.resolve() for song in self.songs):
+            for index in selected_indices:
+                track = tracks[index]
+                if any(song["path"].resolve() == track["path"].resolve() for song in self.songs):
                     continue
-                title, artist, cover = folder.name, "", ""
-                try:
-                    info = json.loads((folder / "info.json").read_text(encoding="utf-8"))
-                    title = info.get("title", title)
-                    artist = info.get("artist", "")
-                except (OSError, ValueError, TypeError):
-                    pass
-                cover_file = next((p for p in (folder / "cover.jpg", folder / "cover.jpeg", folder / "cover.png")
-                                   if p.is_file()), None)
-                if cover_file:
-                    cover = str(cover_file)
-                self.songs.append({"path": mp3, "title": title, "artist": artist,
-                                   "cover": cover, "matched": True})
+                self.songs.append(track)
                 added += 1
             self.refresh()
             self.status.set(f"Added {added} local song(s) to the song list.")
@@ -898,54 +908,99 @@ class App(tk.Tk):
                 messagebox.showinfo("Local builds", f"Deleted {len(selected)} local song folder(s).")
             self.status.set(f"Local builds: {len(selected) - len(errors)} deleted.")
 
-    def show_checklist(self, title, items, description, action_label, extra_action_label=None):
+    def show_checklist(self, title, items, description, action_label, extra_action_label=None, tracks=None):
         dialog = tk.Toplevel(self)
         dialog.title(title)
-        dialog.geometry("540x520")
-        dialog.minsize(420, 300)
+        dialog.configure(bg="#14141e")
+        dialog.geometry("630x500")
+        dialog.minsize(480, 310)
         dialog.transient(self)
-        ttk.Label(dialog, text=description, wraplength=450).pack(anchor="w", padx=12, pady=10)
-        select_all = tk.BooleanVar(value=False)
-        ttk.Checkbutton(dialog, text="Select all", variable=select_all).pack(anchor="w", padx=12)
-        listing = ttk.Frame(dialog)
-        listing.pack(fill="both", expand=True, padx=12, pady=6)
-        canvas = tk.Canvas(listing, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(listing, orient="vertical", command=canvas.yview)
-        body = ttk.Frame(canvas)
-        body.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=body, anchor="nw")
-        canvas.configure(yscrollcommand=scrollbar.set)
-        canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-        selected_vars = [tk.BooleanVar(value=False) for _ in items]
-
-        def toggle_all(*_):
-            for var in selected_vars:
-                var.set(select_all.get())
-
-        select_all.trace_add("write", toggle_all)
-        for item, var in zip(items, selected_vars):
-            ttk.Checkbutton(body, text=item, variable=var).pack(anchor="w", fill="x", pady=2)
+        head = tk.Frame(dialog, bg="#24202f", padx=18, pady=12)
+        head.pack(fill="x")
+        tk.Label(head, text="LEONIDA   /   MUSIC LIBRARY", fg="#ffaaa1", bg="#24202f").pack(anchor="w")
+        tk.Label(head, text="Local builds" if tracks is not None else "PS5 library",
+                 font=("Segoe UI", 17, "bold"), fg="#f5eff2", bg="#24202f").pack(anchor="w")
+        tk.Label(head, text=description, fg="#c8bdce", bg="#24202f", wraplength=460, justify="left").pack(anchor="w")
+        chosen = set()
         result = {"action": "close", "indices": []}
 
         def finish(action):
             result["action"] = action
-            result["indices"] = [n for n, var in enumerate(selected_vars) if var.get()]
+            result["indices"] = sorted(chosen)
             dialog.destroy()
 
-        buttons = ttk.Frame(dialog)
-        buttons.pack(fill="x", padx=12, pady=10, side="bottom")
-        ttk.Separator(dialog, orient="horizontal").pack(fill="x", padx=12)
-        ttk.Button(buttons, text="Close", command=dialog.destroy).pack(side="right")
-        tk.Button(buttons, text=f"Delete selected {action_label}",
-                  command=lambda: finish("delete"), bg="#a93636", fg="white",
-                  activebackground="#862929", activeforeground="white",
-                  relief="flat", padx=12, pady=6, cursor="hand2").pack(side="right", padx=8)
+        buttons = ttk.Frame(dialog, padding=12)
+        buttons.pack(fill="x", side="bottom")
+        actions = []
         if extra_action_label:
-            tk.Button(buttons, text=f"＋  {extra_action_label}",
-                      command=lambda: finish("add"), bg="#286c55", fg="white",
-                      activebackground="#205440", activeforeground="white",
-                      relief="flat", padx=12, pady=6, cursor="hand2").pack(side="left")
+            actions.append(ttk.Button(buttons, text=extra_action_label, style="Accent.TButton", command=lambda: finish("add")))
+        actions.append(ttk.Button(buttons, text=f"Delete {action_label}…", style="Danger.TButton", command=lambda: finish("delete")))
+        for button in actions:
+            button.pack(side="left", padx=3)
+        ttk.Button(buttons, text="Close", command=dialog.destroy).pack(side="right")
+        strip = ttk.Frame(dialog, padding=(16, 8))
+        strip.pack(fill="x")
+        all_var = tk.BooleanVar(value=False)
+        count = ttk.Label(strip)
+        count.pack(side="right")
+        listing = ttk.Frame(dialog, padding=(12, 0))
+        listing.pack(fill="both", expand=True)
+        columns = ("check", "title", "artist") if tracks is not None else ("check", "title")
+        table = ttk.Treeview(listing, columns=columns, displaycolumns=columns, style="Library.Treeview",
+                             show="tree headings" if tracks is not None else "headings", selectmode="none")
+        table.column("#0", width=48, minwidth=48, stretch=False)
+        table.heading("#0", text="Art")
+        for col in columns:
+            table.heading(col, text={"check":"", "title":"Track", "artist":"Artist"}[col], anchor="w")
+            table.column(col, anchor="w", width={"check":34, "title":240, "artist":130}[col],
+                         minwidth=30, stretch=col != "check")
+        scroll = ttk.Scrollbar(listing, command=table.yview)
+        scroll.pack(side="right", fill="y")
+        table.configure(yscrollcommand=scroll.set)
+        table.pack(fill="both", expand=True)
+        thumbnails = []
+        table.tag_configure("checked", background="#402b3a")
+        for i, name in enumerate(items):
+            values = ["☐", name]
+            image = ""
+            if tracks is not None:
+                values.append(tracks[i]["artist"])
+                if tracks[i]["cover"]:
+                    try:
+                        with Image.open(tracks[i]["cover"]) as cover:
+                            cover.thumbnail((30, 30), Image.Resampling.LANCZOS)
+                            image = ImageTk.PhotoImage(cover.copy())
+                        thumbnails.append(image)
+                    except (ValueError, OSError):
+                        pass
+            table.insert("", "end", iid=str(i), values=values, image=image)
+
+        def update():
+            all_var.set(bool(items) and len(chosen) == len(items))
+            count.configure(text=f"{len(chosen)} selected   /   {len(items)} tracks")
+            for button in actions:
+                button.state(["!disabled"] if chosen else ["disabled"])
+        def mark(i, on):
+            if on:
+                chosen.add(i)
+            else:
+                chosen.discard(i)
+            table.set(str(i), "check", "☑" if on else "☐")
+            table.item(str(i), tags=("checked",) if on else ())
+        def toggle_all():
+            for i in range(len(items)):
+                mark(i, all_var.get())
+            update()
+        def toggle(row):
+            if row:
+                i = int(row)
+                mark(i, i not in chosen)
+                table.focus(row)
+                update()
+        table.bind("<ButtonRelease-1>", lambda e: toggle(table.identify_row(e.y)))
+        table.bind("<space>", lambda _: toggle(table.focus()))
+        ttk.Checkbutton(strip, text="Select all", variable=all_var, command=toggle_all).pack(side="left")
+        update()
         dialog.grab_set()
         dialog.wait_window()
         return result["action"], result["indices"]
