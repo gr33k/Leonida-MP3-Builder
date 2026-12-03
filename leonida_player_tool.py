@@ -16,6 +16,7 @@ import sys
 import tkinter as tk
 import urllib.parse
 import urllib.request
+import webbrowser
 
 try:
     import keyring
@@ -524,6 +525,13 @@ class App(tk.Tk):
         ttk.Button(buttons, text="Test connection", command=lambda: apply(True)).pack(side="left")
         ttk.Button(buttons, text="Save settings", style="Accent.TButton", command=apply).pack(side="right")
         ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right", padx=5)
+        ttk.Separator(form).grid(row=12, column=0, columnspan=4, sticky="ew", pady=(12, 6))
+        about = ttk.Frame(form)
+        about.grid(row=13, column=0, columnspan=4, sticky="ew")
+        ttk.Label(about, text="Made by: Gr33k").pack(side="left")
+        ttk.Button(about, text="View on GitHub", style="LibraryLink.TButton", cursor="hand2",
+                   command=lambda: webbrowser.open_new_tab("https://github.com/gr33k/Leonida-MP3-Builder")
+                   ).pack(side="right")
         dialog.grab_set()
         self.wait_window(dialog)
 
