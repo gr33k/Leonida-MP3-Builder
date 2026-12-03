@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from leonida_player_tool import find_recording
+from leonida_player_tool import MatchChoices, find_recording
 
 
 def recording(title, artist):
@@ -9,6 +9,17 @@ def recording(title, artist):
 
 
 class MetadataSearchTests(unittest.TestCase):
+    @patch("leonida_player_tool.search_tracks")
+    def test_album_rip_beats_first_compilation(self, search):
+        compilation = recording("Ride Wit Me", "Nelly")
+        compilation["album"]["title"] = "Hip Hop 2000"
+        original = recording("Ride Wit Me", "Nelly")
+        original["album"]["title"] = "Country Grammar"
+        search.return_value = [compilation, original]
+        raw = "07 - Nelly - Ride Wit Me - Country Grammar - 320kbps"
+        self.assertIs(find_recording(raw, "", raw), original)
+        self.assertIs(find_recording("Ride Wit Me", "Nelly", "Ride Wit Me Nelly", "Country Grammar"), original)
+
     @patch("leonida_player_tool.search_tracks")
     def test_track_number_and_feature_credit(self, search):
         title = "04 Red Cup feat T-Pain Kid Ink BoB"
@@ -19,8 +30,9 @@ class MetadataSearchTests(unittest.TestCase):
     @patch("leonida_player_tool.search_tracks")
     def test_ambiguous_title_does_not_pick_first_artist(self, search):
         search.return_value = [recording("Red Cup", "Other"), recording("Red Cup", "E-40")]
-        with self.assertRaises(ValueError):
+        with self.assertRaises(MatchChoices) as review:
             find_recording("Red Cup", "", "Red Cup")
+        self.assertEqual(review.exception.choices, search.return_value)
         self.assertEqual(find_recording("Red Cup", "E-40", "Red Cup E-40")["artist"]["name"], "E-40")
 
     @patch("leonida_player_tool.search_tracks")

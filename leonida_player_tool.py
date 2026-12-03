@@ -2,6 +2,7 @@
 """Build and optionally FTP-upload Leonida Player song folders."""
 
 import ftplib
+from functools import lru_cache
 import difflib
 import json
 import os
@@ -38,11 +39,34 @@ def search_tracks(term):
     return payload["data"]
 
 
-def find_recording(title, artist, original_query):
+class MatchChoices(ValueError):
+    def __init__(self, query, choices):
+        super().__init__(f"Review possible matches for {query}")
+        self.choices = choices
+
+
+@lru_cache(maxsize=512)
+def album_details(album_id):
+    with urllib.request.urlopen(f"https://api.deezer.com/album/{int(album_id)}", timeout=8) as response:
+        return json.load(response)
+
+
+def find_recording(title, artist, original_query, album_hint=""):
     def normalized(value):
         return "".join(c for c in value.casefold() if c.isalnum())
 
-    # Try the original first: numbers and words like "Live" can be part of a title.
+    # Album-rip names may still be in the queue in the old, unparsed format.
+    segments = re.split(r"\s+[-–—]\s+", title.strip())
+    if segments[0].isdigit() and len(segments) > 2:
+        segments.pop(0)
+    if len(segments) > 1 and re.fullmatch(r"\d{2,3}\s*kbps", segments[-1], re.I):
+        segments.pop()
+    album = album_hint
+    if not artist and len(segments) >= 2:
+        artist = segments.pop(0)
+    if len(segments) >= 2 and not re.search(r"\b(remix|live|version|edit)\b", segments[-1], re.I):
+        album = segments.pop()
+    title = " - ".join(segments)
     clean = re.sub(r"^(?:track\s*)?\d{1,2}[\s._-]+", "", title, flags=re.I)
     clean = re.sub(r"\s*[\[( -]*(?:official (?:music )?(?:video|audio)|lyrics? video|320\s*kbps)[\]) ]*$",
                    "", clean, flags=re.I)
@@ -50,31 +74,62 @@ def find_recording(title, artist, original_query):
     base = parts[0].strip() or title
     guests = parts[1].strip("()[] ") if len(parts) > 1 else ""
     main_artist = re.split(r"\s+[\[(]?(?:feat(?:uring)?|ft)\.?\s+", artist, maxsplit=1, flags=re.I)[0]
-    attempts = [(original_query, title)]
+    attempts = [(" ".join(filter(None, (title, artist))), title)]
     if guests:
         first_guest = re.split(r"[,;&]|\s+and\s+", guests, maxsplit=1, flags=re.I)[0].split()
         for length in (2, 1):
             attempts.append((" ".join(filter(None, [base, main_artist, *first_guest[:length]])), base))
     attempts.append((" ".join(filter(None, [base, main_artist])), base))
+    if main_artist:
+        attempts.extend([(base, base), (main_artist, base)])
     seen = set()
+    possible = {}
     for query, expected in attempts:
         if not query or query in seen:
             continue
         seen.add(query)
-        candidates = []
         for item in search_tracks(query):
             performer = item["artist"]["name"]
             if main_artist and normalized(performer) not in (normalized(artist), normalized(main_artist)):
                 continue
             score = difflib.SequenceMatcher(None, normalized(expected), normalized(item["title"])).ratio()
-            if score >= 0.87 and item.get("album", {}).get("cover_xl"):
-                candidates.append((score, performer, item))
-        if candidates:
-            best = max(candidates, key=lambda candidate: candidate[0])
-            if not artist and any(name != best[1] and score >= best[0] - 0.03
-                                  for score, name, _ in candidates):
+            if score < 0.65 or not item.get("album", {}).get("cover_xl"):
                 continue
-            return best[2]
+            album_name = normalized(item["album"].get("title", ""))
+            album_bonus = 0.08 if album and normalized(album) == album_name else 0
+            rank = score + album_bonus
+            key = normalized(performer), normalized(item["title"]), album_name
+            if key not in possible or rank > possible[key][0]:
+                possible[key] = (rank, item)
+        ranked = sorted(possible.values(), key=lambda entry: entry[0], reverse=True)
+        if ranked and ranked[0][0] >= 0.87:
+            best_score, best = ranked[0]
+            identity = (normalized(best["artist"]["name"]), normalized(best["title"]))
+            if all((normalized(other["artist"]["name"]), normalized(other["title"])) == identity
+                   or score < best_score - 0.03 for score, other in ranked[1:]):
+                close = [item for score, item in ranked if score >= best_score - 0.03]
+                if album and normalized(best["album"].get("title", "")) == normalized(album):
+                    return best
+                if len(close) == 1 and not album:
+                    return best
+                if not album:
+                    originals = []
+                    for option in close[:6]:
+                        if not option["album"].get("id"):
+                            continue
+                        try:
+                            details = album_details(option["album"]["id"])
+                        except (OSError, ValueError):
+                            continue
+                        if (details.get("record_type") == "album"
+                                and normalized(details.get("artist", {}).get("name", "")) == identity[0]
+                                and details.get("release_date")):
+                            originals.append((details["release_date"], option))
+                    if originals:
+                        return min(originals, key=lambda pair: pair[0])[1]
+                    break
+    if possible:
+        raise MatchChoices(original_query, [item for _, item in ranked[:8]])
     raise ValueError(f"No confident match for “{original_query}”. Try entering the main artist.")
 
 
@@ -620,6 +675,18 @@ class App(tk.Tk):
             self.editing_song_path = song["path"].resolve()
             self.status.set(f"Matched metadata for {song['title']}")
             self.progress("Match complete · 1 track matched", 1)
+        except MatchChoices as e:
+            selected = self.choose_recording(song, e.choices)
+            if selected is not None:
+                try:
+                    self.apply_recording(song, selected)
+                    self.refresh()
+                    self.progress("Match complete · 1 track matched", 1)
+                except Exception as error:
+                    self.progress("Lookup unsuccessful")
+                    messagebox.showerror("Artwork download failed", str(error))
+            else:
+                self.progress("Match skipped")
         except Exception as e:
             self.progress("Lookup unsuccessful")
             messagebox.showerror("Song lookup failed", f"Could not find matching metadata:\n{e}")
@@ -637,8 +704,18 @@ class App(tk.Tk):
 
     @staticmethod
     def lookup_song(song, filename):
+        segments = re.split(r"\s+[-–—]\s+", song["path"].stem)
+        if re.fullmatch(r"\d{2,3}\s*kbps", segments[-1], re.I):
+            segments.pop()
+        if segments and segments[0].isdigit():
+            segments.pop(0)
+        album_hint = segments[-1] if len(segments) >= 3 else ""
         match = find_recording(song.get("_draft_title", song["title"]),
-                               song.get("_draft_artist", song["artist"]), filename)
+                               song.get("_draft_artist", song["artist"]), filename, album_hint)
+        App.apply_recording(song, match)
+
+    @staticmethod
+    def apply_recording(song, match):
         title = safe_name(match.get("title", "")) or song["title"]
         artist = match.get("artist", {}).get("name", "").strip() or song["artist"]
         art_url = match.get("album", {}).get("cover_xl")
@@ -651,12 +728,64 @@ class App(tk.Tk):
             raise ValueError("Downloaded cover exceeds 10 MB.")
         cache = Path.home() / ".leonida_player" / "covers"
         cache.mkdir(parents=True, exist_ok=True)
-        cover_path = cache / (safe_name(title) + ".jpg")
+        cover_path = cache / (f"deezer-{int(match['album']['id'])}.jpg")
         cover_path.write_bytes(image)
         song.update(title=title, artist=artist, cover=str(cover_path))
         song.pop("_draft_title", None)
         song.pop("_draft_artist", None)
         song["matched"] = True
+
+    def choose_recording(self, song, choices):
+        dialog = tk.Toplevel(self)
+        dialog.title("Choose a recording")
+        dialog.transient(self)
+        body = ttk.Frame(dialog, padding=14)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=song["path"].name, wraplength=570).pack(anchor="w")
+        ttk.Label(body, text="Select the recording and album for this cover.").pack(anchor="w", pady=6)
+        table = ttk.Treeview(body, columns=("title", "artist", "album"), show="headings",
+                             selectmode="browse", height=len(choices))
+        for name, width in (("title", 175), ("artist", 130), ("album", 250)):
+            table.heading(name, text=name.title(), anchor="w")
+            table.column(name, width=width)
+        for i, item in enumerate(choices):
+            table.insert("", "end", iid=str(i), values=(item["title"], item["artist"]["name"], item["album"]["title"]))
+        table.pack(fill="both", expand=True)
+        answer = []
+        def accept():
+            if table.selection():
+                answer.append(choices[int(table.selection()[0])])
+                dialog.destroy()
+        ttk.Button(body, text="Use selected recording", command=accept, style="Accent.TButton").pack(side="right", pady=8)
+        ttk.Button(body, text="Skip", command=dialog.destroy).pack(side="right", padx=6)
+        dialog.grab_set()
+        self.wait_window(dialog)
+        return answer[0] if answer else None
+
+    def match_pending(self, pending):
+        failures = []
+        review = []
+        for n, song in enumerate(pending):
+            self.progress(f"Matching tracks · {n} of {len(pending)} checked", n, len(pending))
+            self.status.set(f"Searching: {song['path'].name}")
+            try:
+                self.lookup_song(song, self.lookup_term(song))
+            except MatchChoices as e:
+                review.append((song, e.choices))
+            except Exception as e:
+                failures.append(f"{song['path'].name}: {e}")
+        for song, choices in review:
+            selected = self.choose_recording(song, choices)
+            if selected is None:
+                failures.append(f"{song['path'].name}: skipped")
+                continue
+            try:
+                self.apply_recording(song, selected)
+            except Exception as e:
+                failures.append(f"{song['path'].name}: {e}")
+        self.refresh()
+        self.sync_selected_editor()
+        return failures
 
     def lookup_all(self):
         if not self.songs:
@@ -667,16 +796,7 @@ class App(tk.Tk):
         if not pending:
             messagebox.showinfo("Already searched", "All songs have already been matched. Add more songs or use Build to refresh them.")
             return
-        for n, song in enumerate(pending, 1):
-            self.progress(f"Matching tracks · {n - 1} of {len(pending)} checked", n - 1, len(pending))
-            self.status.set(f"Searching {n}/{len(pending)}: {song['path'].name}")
-            self.update_idletasks()
-            try:
-                self.lookup_song(song, self.lookup_term(song))
-            except Exception as e:
-                failures.append(f"{song['path'].name}: {e}")
-        self.refresh()
-        self.sync_selected_editor()
+        failures = self.match_pending(pending)
         self.progress(f"Search complete · {len(pending) - len(failures)} matched · {len(failures)} missed", 1)
         if failures:
             messagebox.showwarning("Search finished with misses",
@@ -694,16 +814,7 @@ class App(tk.Tk):
         if self.auto_match.get():
             failures = []
             pending = [song for song in self.songs if not song.get("matched")]
-            for n, song in enumerate(pending, 1):
-                self.progress(f"Matching tracks · {n - 1} of {len(pending)} checked", n - 1, len(pending))
-                self.status.set(f"Looking up metadata {n}/{len(self.songs)}: {song['path'].name}")
-                self.update_idletasks()
-                try:
-                    self.lookup_song(song, self.lookup_term(song))
-                except Exception as e:
-                    failures.append(f"{song['path'].name}: {e}")
-            self.refresh()
-            self.sync_selected_editor()
+            failures = self.match_pending(pending)
             if failures and not messagebox.askyesno(
                     "Some matches failed",
                     f"{len(failures)} song(s) could not be matched online. Build using their current metadata?\n\n" +
