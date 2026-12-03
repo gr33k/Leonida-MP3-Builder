@@ -2,6 +2,7 @@
 """Build and optionally FTP-upload Leonida Player song folders."""
 
 import ftplib
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import difflib
@@ -325,6 +326,12 @@ class App(tk.Tk):
         self.update_destination()
         tk.Button(footer, textvariable=self.destination, command=self.settings, justify="left",
                   anchor="w", bg=bar, fg=ink, relief="flat").pack(side="left")
+        options = ttk.Menubutton(footer, text="▾", width=2)
+        menu = tk.Menu(options, tearoff=False)
+        menu.add_command(label="Upload new and changed files", command=lambda: self.build_upload("changed"))
+        menu.add_command(label="Re-upload all built songs…", command=lambda: self.build_upload("all"))
+        options.configure(menu=menu)
+        options.pack(side="right")
         ttk.Button(footer, text="Build + upload ↑", style="Accent.TButton",
                    command=self.build_upload).pack(side="right")
         ttk.Button(footer, text="Build locally", command=self.build).pack(side="right", padx=8)
@@ -992,12 +999,8 @@ class App(tk.Tk):
                     if stale.exists():
                         stale.unlink()
 
-    def build_upload(self):
-        # Build from the current song list into the configured local folder,
-        # then upload that output directly without asking for a folder.
-        root = self.build(output_dir=self.last_output_dir)
-        if root is None:
-            return
+    def build_upload(self, mode=None):
+        mode = mode or ("missing" if self.only_new.get() else "changed")
         host = self.host.get().strip()
         if not host:
             self.settings()
@@ -1008,6 +1011,21 @@ class App(tk.Tk):
         if not target.startswith("/"):
             messagebox.showerror("Invalid FTP path", "Destination must be an absolute path beginning with /.")
             return
+        if mode == "all" and not messagebox.askyesno(
+                "Re-upload all built songs?",
+                f"Resend every built song’s MP3, metadata and cover from:\n{self.last_output_dir}\n\n"
+                f"Existing files at {host}:{self.port}{target} will be replaced, even if unchanged. "
+                "This overrides missing-files-only for this upload.", parent=self):
+            return
+        if mode == "all" and not self.songs:
+            root = self.last_output_dir
+            if not root.is_dir() or not any(root.glob("*/song.mp3")):
+                messagebox.showinfo("No built songs", "Add tracks or select a folder containing built songs.")
+                return
+        else:
+            root = self.build(output_dir=self.last_output_dir)
+            if root is None:
+                return
         user, password = self.login.get("username", ""), self.login.get("password", "")
         try:
             self.status.set(f"Connecting to {host}:{self.port}…")
@@ -1016,13 +1034,13 @@ class App(tk.Tk):
             with self.ftp_login(host, user, password, self.port) as ftp:
                 remote_folders = self.remote_folders(ftp, target)
                 file_count, skipped, existing_count = self.upload_tree(
-                    ftp, root, target, self.account_key(host, self.port), remote_folders, only_new=self.only_new.get())
+                    ftp, root, target, self.account_key(host, self.port), remote_folders, mode=mode)
             self.status.set(
                 f"Upload complete: {file_count} uploaded, {skipped} existing files skipped; "
                 f"{existing_count} folders already existed.")
             self.progress(f"Upload complete · {file_count} files sent · {skipped} skipped", 1)
             messagebox.showinfo("Upload complete",
-                                f"Uploaded {file_count} changed/new files; skipped {skipped} existing/unchanged files. "
+                                 f"Uploaded {file_count} files; skipped {skipped} existing/unchanged files. "
                                 f"{existing_count} song folders already existed.\n\n"
                                 f"From: {root}\nTo: {target} on {host}.")
         except Exception as e:
@@ -1293,14 +1311,17 @@ class App(tk.Tk):
         dialog.wait_window()
         return result["action"], result["indices"]
 
-    def upload_tree(self, ftp, root, target, host, remote_folders=None, only_new=False):
+    def upload_tree(self, ftp, root, target, host, remote_folders=None, mode="changed"):
         # Fail loudly rather than guessing relative to a server's chroot/root.
         # This avoids accidentally creating /data/data/... on chrooted FTP servers.
         ftp.cwd(target)
-        folders = [folder for folder in sorted(root.iterdir()) if folder.is_dir()]
+        cover_names = {"cover.jpg", "cover.jpeg", "cover.png"}
+        names = {"song.mp3", "info.json"} | cover_names
+        folders = {folder: [p for p in sorted(folder.iterdir()) if p.name in names and p.is_file()]
+                   for folder in sorted(root.iterdir()) if (folder / "song.mp3").is_file()}
         remote_folders = {name.casefold() for name in (remote_folders or set())}
         existing_count = sum(folder.name.casefold() in remote_folders for folder in folders)
-        total = sum(1 for folder in folders for file in folder.iterdir() if file.is_file())
+        total = sum(map(len, folders.values()))
         sent = 0
         skipped = 0
         self.progress(f"Checking PS5 · 0 of {total} files", 0, total)
@@ -1308,7 +1329,7 @@ class App(tk.Tk):
         # the parent folder because directory navigation happened per-file.
         cache_key = f"{host}|{target}|v2"
         cache = self.upload_state.setdefault(cache_key, {})
-        for folder in folders:
+        for folder, files in folders.items():
             if not folder.is_dir():
                 continue
             try:
@@ -1323,28 +1344,17 @@ class App(tk.Tk):
                 }
             except ftplib.all_errors:
                 remote_files = None
-            if not only_new:
-                local_covers = {
-                    p.name.casefold() for p in folder.iterdir()
-                    if p.is_file() and p.name.casefold() in {"cover.jpg", "cover.jpeg", "cover.png"}
-                }
-                remote_cover_names = {"cover.jpg", "cover.jpeg", "cover.png"}
-                known_remote_covers = (remote_files & remote_cover_names
-                                       if remote_files is not None else remote_cover_names)
-                for name in known_remote_covers - local_covers:
-                    try:
-                        ftp.delete(name)
-                    except ftplib.error_perm:
-                        pass
-            for file in folder.iterdir():
+            for file in files:
                 if file.is_file():
                     rel = f"{folder.name}/{file.name}"
                     stat = file.stat()
                     signature = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+                    if file.name in cover_names:
+                        signature = {"sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
                     prior = cache.get(rel)
                     remote_size = None
                     try:
-                        response = ftp.size(file.name)
+                        response = None if mode == "all" else ftp.size(file.name)
                         remote_size = int(response) if response is not None else None
                     except ftplib.error_perm as e:
                         if not str(e).startswith(("500", "502", "504")):
@@ -1353,7 +1363,7 @@ class App(tk.Tk):
                             remote_size = "UNSUPPORTED"
                     remote_exists = (file.name.casefold() in remote_files
                                      if remote_files is not None else None)
-                    preserve = only_new and (remote_exists is True or
+                    preserve = mode == "missing" and (remote_exists is True or
                                              (remote_exists is None and isinstance(remote_size, int)))
                     unchanged = (
                         remote_exists is not False
@@ -1361,7 +1371,7 @@ class App(tk.Tk):
                         and (remote_size == stat.st_size
                              or (remote_size == "UNSUPPORTED" and remote_exists is True))
                     )
-                    if unchanged or preserve:
+                    if mode != "all" and (unchanged or preserve):
                         skipped += 1
                     else:
                         self.status.set(f"Uploading file {sent + skipped + 1} of {total}: {rel}")
@@ -1373,6 +1383,15 @@ class App(tk.Tk):
                         self.save_upload_state()
                     self.progress(f"Syncing PS5 · {sent + skipped} of {total} files · {sent} sent",
                                   sent + skipped, total)
+            if mode != "missing":
+                local_covers = {file.name for file in files} & cover_names
+                stale = cover_names - local_covers
+                for name in stale if remote_files is None else stale & remote_files:
+                    try:
+                        ftp.delete(name)
+                    except ftplib.error_perm:
+                        if remote_files is not None:
+                            raise
             # Return to the library root only after all files for this song
             # have been uploaded into its folder.
             ftp.cwd(target)
