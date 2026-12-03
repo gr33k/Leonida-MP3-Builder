@@ -22,7 +22,7 @@ except ImportError:
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 MAX_SONGS = 256
 MAX_MP3 = 64 * 1024 * 1024
@@ -276,7 +276,11 @@ class App(tk.Tk):
                         borderwidth=0, relief="flat")
         style.map("Treeview", background=[("selected", "#553549")], foreground=[("selected", "white")])
         style.configure("Treeview.Heading", background=bar, foreground="#c8bdce", padding=5, relief="flat")
-        style.configure("Library.Treeview", rowheight=36)
+        style.configure("Library.Treeview", rowheight=26, indent=0)
+        style.layout("Library.Treeview.Item", [("Treeitem.image", {"side": "left", "sticky": ""})])
+        style.configure("LibraryLink.TButton", background=bg, foreground="#ffafa3", padding=(2, 2),
+                        relief="flat", borderwidth=0)
+        style.map("LibraryLink.TButton", background=[("active", "#302333")])
         style.configure("Danger.TButton", background="#472833", foreground="#ffc5cb")
         style.map("Danger.TButton", background=[("active", "#643343")])
         style.configure("Vertical.TScrollbar", background="#504455", troughcolor=bg,
@@ -1176,44 +1180,49 @@ class App(tk.Tk):
         ttk.Button(buttons, text="Close", command=dialog.destroy).pack(side="right")
         strip = ttk.Frame(dialog, padding=(16, 8))
         strip.pack(fill="x")
-        all_var = tk.BooleanVar(value=False)
         count = ttk.Label(strip)
         count.pack(side="right")
         listing = ttk.Frame(dialog, padding=(12, 0))
         listing.pack(fill="both", expand=True)
-        columns = ("check", "title", "artist") if tracks is not None else ("check", "title")
+        columns = ("title", "artist") if tracks is not None else ("title",)
         table = ttk.Treeview(listing, columns=columns, displaycolumns=columns, style="Library.Treeview",
-                             show="tree headings" if tracks is not None else "headings", selectmode="none")
-        table.column("#0", width=48, minwidth=48, stretch=False)
-        table.heading("#0", text="Art")
+                             show="tree headings", selectmode="none")
+        icon_width = 56 if tracks is not None else 27
+        table.column("#0", width=icon_width+10, minwidth=icon_width+10, stretch=False)
+        table.heading("#0", text="")
         for col in columns:
-            table.heading(col, text={"check":"", "title":"Track", "artist":"Artist"}[col], anchor="w")
-            table.column(col, anchor="w", width={"check":34, "title":240, "artist":130}[col],
-                         minwidth=30, stretch=col != "check")
+            table.heading(col, text={"title":"Track", "artist":"Artist"}[col], anchor="w")
+            table.column(col, anchor="w", width={"title":240, "artist":130}[col], minwidth=30)
         scroll = ttk.Scrollbar(listing, command=table.yview)
         scroll.pack(side="right", fill="y")
         table.configure(yscrollcommand=scroll.set)
         table.pack(fill="both", expand=True)
-        thumbnails = []
-        table.tag_configure("checked", background="#402b3a")
+        row_icons = []
+        table.tag_configure("stripe", background="#191822")
+        table.tag_configure("checked", background="#3a2935", foreground="#fff0e9")
         for i, name in enumerate(items):
-            values = ["☐", name]
-            image = ""
+            values = [name]
+            canvas = Image.new("RGBA", (icon_width, 22))
             if tracks is not None:
                 values.append(tracks[i]["artist"])
                 if tracks[i]["cover"]:
                     try:
                         with Image.open(tracks[i]["cover"]) as cover:
-                            cover.thumbnail((30, 30), Image.Resampling.LANCZOS)
-                            image = ImageTk.PhotoImage(cover.copy())
-                        thumbnails.append(image)
+                            cover.thumbnail((22, 22), Image.Resampling.LANCZOS)
+                            canvas.alpha_composite(cover.convert("RGBA"), (31, (22-cover.height)//2))
                     except (ValueError, OSError):
                         pass
-            table.insert("", "end", iid=str(i), values=values, image=image)
+            draw = ImageDraw.Draw(canvas)
+            draw.rounded_rectangle((5, 5, 17, 17), radius=3, outline="#847889")
+            unchecked = ImageTk.PhotoImage(canvas)
+            draw.rounded_rectangle((5, 5, 17, 17), radius=3, fill="#ff9b90", outline="#ff9b90")
+            draw.line([(7, 11), (10, 14), (15, 8)], fill="#291b22", width=2)
+            row_icons.append((unchecked, ImageTk.PhotoImage(canvas)))
+            table.insert("", "end", iid=str(i), values=values, image=unchecked, tags=("stripe",) if i%2 else ())
 
         def update():
-            all_var.set(bool(items) and len(chosen) == len(items))
-            count.configure(text=f"{len(chosen)} selected   /   {len(items)} tracks")
+            bulk.configure(text="Deselect all" if items and len(chosen) == len(items) else "Select all")
+            count.configure(text=f"{len(chosen)} selected · {len(items)} tracks")
             for button in actions:
                 button.state(["!disabled"] if chosen else ["disabled"])
         def mark(i, on):
@@ -1221,11 +1230,11 @@ class App(tk.Tk):
                 chosen.add(i)
             else:
                 chosen.discard(i)
-            table.set(str(i), "check", "☑" if on else "☐")
-            table.item(str(i), tags=("checked",) if on else ())
+            table.item(str(i), image=row_icons[i][on], tags=("checked",) if on else (("stripe",) if i%2 else ()))
         def toggle_all():
+            on = len(chosen) < len(items)
             for i in range(len(items)):
-                mark(i, all_var.get())
+                mark(i, on)
             update()
         def toggle(row):
             if row:
@@ -1235,7 +1244,10 @@ class App(tk.Tk):
                 update()
         table.bind("<ButtonRelease-1>", lambda e: toggle(table.identify_row(e.y)))
         table.bind("<space>", lambda _: toggle(table.focus()))
-        ttk.Checkbutton(strip, text="Select all", variable=all_var, command=toggle_all).pack(side="left")
+        bulk = ttk.Button(strip, text="Select all", style="LibraryLink.TButton", command=toggle_all)
+        bulk.pack(side="left")
+        if not items:
+            bulk.state(["disabled"])
         update()
         dialog.grab_set()
         dialog.wait_window()
