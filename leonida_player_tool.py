@@ -700,7 +700,9 @@ class App(tk.Tk):
         total = sum(1 for folder in folders for file in folder.iterdir() if file.is_file())
         sent = 0
         skipped = 0
-        cache_key = f"{host}|{target}"
+        # v2 invalidates the old cache: earlier builds could leave files in
+        # the parent folder because directory navigation happened per-file.
+        cache_key = f"{host}|{target}|v2"
         cache = self.upload_state.setdefault(cache_key, {})
         for folder in folders:
             if not folder.is_dir():
@@ -737,7 +739,9 @@ class App(tk.Tk):
                             ftp.storbinary(f"STOR {file.name}", stream)
                         cache[rel] = signature
                         self.save_upload_state()
-                ftp.cwd(target)
+            # Return to the library root only after all files for this song
+            # have been uploaded into its folder.
+            ftp.cwd(target)
         return sent, skipped, existing_count
 
 
