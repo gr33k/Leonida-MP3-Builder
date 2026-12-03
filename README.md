@@ -26,7 +26,9 @@ Leonida Mod Menu and optionally sending them to a PS5 over FTP.
 - Browse the PS5 music folders and delete selected songs.
 - Upload over FTP to `/data/leonida/player` on port `2121`; the destination
   path and PS5 IP are editable. Uploads update changed files, skip unchanged
-  files, or can be limited to song folders that do not already exist. (Drakmor FTP recommended)
+  files, or can run in add-only mode: existing files are preserved while
+  missing files are uploaded, including within an existing song folder.
+  (Drakmor FTP recommended.)
 - Remembers the output folder and PS5 IP locally.
 
 ## Requirements
