@@ -134,9 +134,9 @@ class App(tk.Tk):
         icon = Path(__file__).resolve().parent / "assets" / "leonida.ico"
         with Image.open(icon) as artwork:
             self.brand = ImageTk.PhotoImage(artwork.resize((32, 32), Image.Resampling.LANCZOS))
-            self.iconphoto(True, self.brand)
-        if sys.platform == "win32":
-            self.iconbitmap(default=str(icon))
+            self.caption_icon = ImageTk.PhotoImage(artwork.resize((16, 16), Image.Resampling.LANCZOS))
+            self.iconphoto(True, self.brand, self.caption_icon)
+            self.iconphoto(False, self.brand, self.caption_icon)
         self.title("Leonida MP3 Builder")
         self.geometry("930x570")
         self.minsize(760, 430)
@@ -258,8 +258,18 @@ class App(tk.Tk):
         queue = tk.Frame(work, bg=bg, padx=14, pady=12)
         queue.grid(row=0, column=0, sticky="nsew")
         tk.Label(queue, text="MUSIC WORKSPACE", fg=coral, bg=bg).pack(anchor="w")
-        self.queue_heading = tk.StringVar(value="Build queue  /  0")
-        tk.Label(queue, textvariable=self.queue_heading, bg=bg, fg=ink, font=("", 17, "bold")).pack(anchor="w")
+        heading = tk.Frame(queue, bg=bg)
+        heading.pack(fill="x")
+        tk.Label(heading, text="Tracks", bg=bg, fg=ink, font=("", 17, "bold")).pack(side="left")
+        self.queue_heading = tk.StringVar(value="0 tracks")
+        tk.Label(heading, textvariable=self.queue_heading, bg=panel, fg="#c8bdce",
+                 padx=8, pady=1).pack(side="left", padx=8)
+        self.activity = tk.StringVar(value="Add MP3s or open Local builds to get started.")
+        tk.Label(queue, textvariable=self.activity, bg=bg, fg="#d9c6d3", anchor="w").pack(fill="x")
+        style.configure("Queue.Horizontal.TProgressbar", background=coral, troughcolor=panel,
+                        borderwidth=0, thickness=4)
+        self.meter = ttk.Progressbar(queue, style="Queue.Horizontal.TProgressbar")
+        self.meter.pack(fill="x", pady=(3, 0))
         tools = tk.Frame(queue, bg=bg)
         tools.pack(anchor="w", pady=6)
         for text, cmd in (("＋ Add MP3s", self.add_songs), ("Match all", self.lookup_all),
@@ -461,7 +471,10 @@ class App(tk.Tk):
         if self.sort_col:
             rows.sort(key=lambda row: (bool(row[1]["cover"]) if self.sort_col == "cover"
                                        else row[1][self.sort_col].casefold()), reverse=self.sort_reverse)
-        self.queue_heading.set(f"Build queue  /  {len(rows)}" + (f" of {len(self.songs)}" if term else ""))
+        self.queue_heading.set(f"{len(rows)} of {len(self.songs)} tracks" if term else
+                               f"{len(rows)} track{'s' if len(rows) != 1 else ''}")
+        if self.songs and self.activity.get().startswith("Add MP3s"):
+            self.activity.set("Ready to match, build or upload")
         for i, s in rows:
             self.table.insert("", "end", iid=str(i), values=(
                 s["title"], s["artist"], "✓" if s["cover"] else "—"))
@@ -576,6 +589,11 @@ class App(tk.Tk):
             self.table.set(str(i), "cover", "—")
             self.status.set(f"Removed cover assignment for {self.songs[i]['title']}.")
 
+    def progress(self, text, done=0, total=1):
+        self.activity.set(text)
+        self.meter.configure(maximum=max(total, 1), value=done)
+        self.update_idletasks()
+
     def fetch_cover(self):
         i = self.current()
         if i is None:
@@ -589,6 +607,7 @@ class App(tk.Tk):
         song["_draft_title"] = title_input
         song["_draft_artist"] = artist_input
         try:
+            self.progress("Searching for metadata and cover…")
             self.lookup_song(query_song, self.lookup_term(query_song))
             song.update(title=query_song["title"], artist=query_song["artist"],
                         cover=query_song["cover"], matched=True)
@@ -600,7 +619,9 @@ class App(tk.Tk):
             self.refresh()
             self.editing_song_path = song["path"].resolve()
             self.status.set(f"Matched metadata for {song['title']}")
+            self.progress("Match complete · 1 track matched", 1)
         except Exception as e:
+            self.progress("Lookup unsuccessful")
             messagebox.showerror("Song lookup failed", f"Could not find matching metadata:\n{e}")
 
     @staticmethod
@@ -647,6 +668,7 @@ class App(tk.Tk):
             messagebox.showinfo("Already searched", "All songs have already been matched. Add more songs or use Build to refresh them.")
             return
         for n, song in enumerate(pending, 1):
+            self.progress(f"Matching tracks · {n - 1} of {len(pending)} checked", n - 1, len(pending))
             self.status.set(f"Searching {n}/{len(pending)}: {song['path'].name}")
             self.update_idletasks()
             try:
@@ -655,6 +677,7 @@ class App(tk.Tk):
                 failures.append(f"{song['path'].name}: {e}")
         self.refresh()
         self.sync_selected_editor()
+        self.progress(f"Search complete · {len(pending) - len(failures)} matched · {len(failures)} missed", 1)
         if failures:
             messagebox.showwarning("Search finished with misses",
                                    f"Matched {len(pending) - len(failures)} of {len(pending)} songs.\n\n" +
@@ -672,6 +695,7 @@ class App(tk.Tk):
             failures = []
             pending = [song for song in self.songs if not song.get("matched")]
             for n, song in enumerate(pending, 1):
+                self.progress(f"Matching tracks · {n - 1} of {len(pending)} checked", n - 1, len(pending))
                 self.status.set(f"Looking up metadata {n}/{len(self.songs)}: {song['path'].name}")
                 self.update_idletasks()
                 try:
@@ -685,16 +709,20 @@ class App(tk.Tk):
                     f"{len(failures)} song(s) could not be matched online. Build using their current metadata?\n\n" +
                     "\n".join(failures[:8])):
                 self.status.set("Build cancelled.")
+                self.progress("Build cancelled")
                 return None
         dest = Path(output_dir or self.last_output_dir)
         dest = Path(dest)
         try:
+            self.progress("Checking track files…")
             self.make_folders(dest)
             self.save_output_dir(dest)
         except Exception as e:
+            self.progress("Build unsuccessful")
             messagebox.showerror("Could not build", str(e))
             return None
         self.status.set(f"Built {len(self.songs)} song folders in {dest}")
+        self.progress(f"Build complete · {len(self.songs)} track folders ready", 1)
         return Path(dest)
 
     def make_folders(self, root):
@@ -717,7 +745,8 @@ class App(tk.Tk):
                     raise ValueError(f"Cover must be non-progressive and at most 2048×2048: {cover}")
             prepared.append((s, folder, cover))
         root.mkdir(parents=True, exist_ok=True)
-        for s, folder, cover in prepared:
+        for done, (s, folder, cover) in enumerate(prepared):
+            self.progress(f"Building tracks · {done} of {len(prepared)} ready", done, len(prepared))
             out = root / folder
             out.mkdir(parents=True, exist_ok=True)
             song_target = out / "song.mp3"
@@ -765,6 +794,7 @@ class App(tk.Tk):
         user, password = self.login.get("username", ""), self.login.get("password", "")
         try:
             self.status.set(f"Connecting to {host}:{self.port}…")
+            self.progress("Connecting to PS5…")
             self.update_idletasks()
             with self.ftp_login(host, user, password, self.port) as ftp:
                 remote_folders = self.remote_folders(ftp, target)
@@ -773,12 +803,14 @@ class App(tk.Tk):
             self.status.set(
                 f"Upload complete: {file_count} uploaded, {skipped} existing files skipped; "
                 f"{existing_count} folders already existed.")
+            self.progress(f"Upload complete · {file_count} files sent · {skipped} skipped", 1)
             messagebox.showinfo("Upload complete",
                                 f"Uploaded {file_count} changed/new files; skipped {skipped} existing/unchanged files. "
                                 f"{existing_count} song folders already existed.\n\n"
                                 f"From: {root}\nTo: {target} on {host}.")
         except Exception as e:
             self.status.set("FTP upload failed.")
+            self.progress("Upload interrupted · see FTP error")
             messagebox.showerror("FTP upload failed", str(e))
 
     @staticmethod
@@ -1046,6 +1078,7 @@ class App(tk.Tk):
         total = sum(1 for folder in folders for file in folder.iterdir() if file.is_file())
         sent = 0
         skipped = 0
+        self.progress(f"Checking PS5 · 0 of {total} files", 0, total)
         # v2 invalidates the old cache: earlier builds could leave files in
         # the parent folder because directory navigation happened per-file.
         cache_key = f"{host}|{target}|v2"
@@ -1095,26 +1128,26 @@ class App(tk.Tk):
                             remote_size = "UNSUPPORTED"
                     remote_exists = (file.name.casefold() in remote_files
                                      if remote_files is not None else None)
-                    if only_new and (remote_exists is True or
-                                     (remote_exists is None and isinstance(remote_size, int))):
-                        skipped += 1
-                        continue
+                    preserve = only_new and (remote_exists is True or
+                                             (remote_exists is None and isinstance(remote_size, int)))
                     unchanged = (
                         remote_exists is not False
                         and prior == signature
                         and (remote_size == stat.st_size
                              or (remote_size == "UNSUPPORTED" and remote_exists is True))
                     )
-                    if unchanged:
+                    if unchanged or preserve:
                         skipped += 1
                     else:
-                        sent += 1
-                        self.status.set(f"Uploading {sent}/{total}: {rel}")
+                        self.status.set(f"Uploading file {sent + skipped + 1} of {total}: {rel}")
                         self.update_idletasks()
                         with file.open("rb") as stream:
                             ftp.storbinary(f"STOR {file.name}", stream)
+                        sent += 1
                         cache[rel] = signature
                         self.save_upload_state()
+                    self.progress(f"Syncing PS5 · {sent + skipped} of {total} files · {sent} sent",
+                                  sent + skipped, total)
             # Return to the library root only after all files for this song
             # have been uploaded into its folder.
             ftp.cwd(target)
