@@ -152,17 +152,20 @@ class App(tk.Tk):
         self.auto_match = tk.BooleanVar(value=True)
         for col, (label, var) in enumerate((("Title", self.title_var), ("Artist", self.artist_var))):
             ttk.Label(edit, text=label).grid(row=0, column=col * 2, sticky="w", padx=4)
-            entry = ttk.Entry(edit, textvariable=var)
+            entry = ttk.Entry(edit, textvariable=var, width=30 if col == 0 else 24)
             entry.grid(row=0, column=col * 2 + 1, sticky="ew", padx=4)
             entry.bind("<FocusOut>", self.save_edit)
-        ttk.Label(edit, text="Cover image").grid(row=0, column=4, sticky="w", padx=4)
-        ttk.Entry(edit, textvariable=self.cover_var, state="readonly").grid(row=0, column=5, sticky="ew", padx=4)
-        ttk.Button(edit, text="Choose cover…", command=self.choose_cover).grid(row=0, column=6, padx=4)
-        ttk.Button(edit, text="Find cover online", command=self.fetch_cover).grid(row=0, column=7, padx=4)
-        ttk.Button(edit, text="Remove cover", command=self.clear_cover).grid(row=0, column=8, padx=4)
+        ttk.Label(edit, text="Cover image").grid(row=1, column=0, sticky="w", padx=4, pady=(7, 0))
+        ttk.Entry(edit, textvariable=self.cover_var, state="readonly").grid(
+            row=1, column=1, columnspan=3, sticky="ew", padx=4, pady=(7, 0))
+        ttk.Button(edit, text="Choose cover…", command=self.choose_cover).grid(
+            row=1, column=4, padx=4, pady=(7, 0))
+        ttk.Button(edit, text="Find cover online", command=self.fetch_cover).grid(
+            row=1, column=5, padx=4, pady=(7, 0))
+        ttk.Button(edit, text="Remove cover", command=self.clear_cover).grid(
+            row=1, column=6, padx=4, pady=(7, 0))
         edit.columnconfigure(1, weight=1)
         edit.columnconfigure(3, weight=1)
-        edit.columnconfigure(5, weight=2)
 
         bottom = ttk.Frame(self, padding=10)
         bottom.pack(fill="x")
@@ -314,12 +317,12 @@ class App(tk.Tk):
     @staticmethod
     def lookup_term(song):
         path = Path(song["path"])
-        if path.name.casefold() == "song.mp3":
-            title = song.get("title", "").strip()
-            artist = song.get("artist", "").strip()
-            if title and artist:
-                return f'track:"{title}" artist:"{artist}"'
-            return title or path.stem
+        title = song.get("title", "").strip()
+        artist = song.get("artist", "").strip()
+        if title and artist:
+            return f'track:"{title}" artist:"{artist}"'
+        if title:
+            return f'track:"{title}"'
         return path.stem
 
     @staticmethod
