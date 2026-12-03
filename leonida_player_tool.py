@@ -69,6 +69,7 @@ class App(tk.Tk):
         self.geometry("930x570")
         self.minsize(760, 430)
         self.songs = []
+        self.selected_index = None
         self.config_path = Path.home() / ".leonida_player" / "settings.json"
         self.saved_settings = self.load_settings()
         self.last_output_dir = self.load_output_dir()
@@ -210,6 +211,10 @@ class App(tk.Tk):
         if i is None:
             return
         del self.songs[i]
+        if self.selected_index == i:
+            self.selected_index = None
+        elif self.selected_index is not None and self.selected_index > i:
+            self.selected_index -= 1
         self.refresh()
         self.title_var.set("")
         self.artist_var.set("")
@@ -222,14 +227,21 @@ class App(tk.Tk):
                             if s["path"].name.lower() == "song.mp3" else s["path"].name)
             self.table.insert("", "end", iid=str(i), values=(
                 source_label, s["title"], s["artist"], Path(s["cover"]).name if s["cover"] else "—"))
+        if self.selected_index is not None and 0 <= self.selected_index < len(self.songs):
+            self.table.selection_set(str(self.selected_index))
 
     def current(self):
         selected = self.table.selection()
-        return int(selected[0]) if selected else None
+        if selected:
+            self.selected_index = int(selected[0])
+        if self.selected_index is not None and 0 <= self.selected_index < len(self.songs):
+            return self.selected_index
+        return None
 
     def select_song(self, _event=None):
         i = self.current()
         if i is not None:
+            self.selected_index = i
             s = self.songs[i]
             self.title_var.set(s["title"])
             self.artist_var.set(s["artist"])
@@ -242,8 +254,8 @@ class App(tk.Tk):
         cleaned = safe_name(self.title_var.get()) if self.title_var.get().strip() else ""
         self.songs[i].update(title=cleaned, artist=self.artist_var.get().strip())
         self.title_var.set(cleaned)
-        self.refresh()
-        self.table.selection_set(str(i))
+        self.table.set(str(i), "title", cleaned)
+        self.table.set(str(i), "artist", self.songs[i]["artist"])
 
     def choose_cover(self):
         i = self.current()
@@ -254,16 +266,15 @@ class App(tk.Tk):
         if p:
             self.songs[i]["cover"] = p
             self.cover_var.set(p)
-            self.refresh()
-            self.table.selection_set(str(i))
+            self.table.set(str(i), "cover", Path(p).name)
 
     def clear_cover(self):
         i = self.current()
         if i is not None:
             self.songs[i]["cover"] = ""
             self.cover_var.set("")
-            self.refresh()
-            self.table.selection_set(str(i))
+            self.table.set(str(i), "cover", "—")
+            self.status.set(f"Cleared cover for {self.songs[i]['title']}. Build/upload to apply the change.")
 
     def fetch_cover(self):
         i = self.current()
@@ -402,11 +413,21 @@ class App(tk.Tk):
             }, ensure_ascii=False, indent=2)
             if not info_path.exists() or info_path.read_text(encoding="utf-8") != info_contents:
                 info_path.write_text(info_contents, encoding="utf-8")
+            cover_names = ("cover.jpg", "cover.jpeg", "cover.png")
             if cover:
                 ext = ".png" if Path(cover).suffix.lower() == ".png" else ".jpg"
                 cover_target = out / ("cover" + ext)
+                for name in cover_names:
+                    stale = out / name
+                    if stale != cover_target and stale.exists():
+                        stale.unlink()
                 if Path(cover).resolve() != cover_target.resolve():
                     shutil.copy2(cover, cover_target)
+            else:
+                for name in cover_names:
+                    stale = out / name
+                    if stale.exists():
+                        stale.unlink()
 
     def build_upload(self):
         # Build from the current song list into the configured local folder,
@@ -719,6 +740,19 @@ class App(tk.Tk):
                 }
             except ftplib.all_errors:
                 remote_files = None
+            if not only_new:
+                local_covers = {
+                    p.name.casefold() for p in folder.iterdir()
+                    if p.is_file() and p.name.casefold() in {"cover.jpg", "cover.jpeg", "cover.png"}
+                }
+                remote_cover_names = {"cover.jpg", "cover.jpeg", "cover.png"}
+                known_remote_covers = (remote_files & remote_cover_names
+                                       if remote_files is not None else remote_cover_names)
+                for name in known_remote_covers - local_covers:
+                    try:
+                        ftp.delete(name)
+                    except ftplib.error_perm:
+                        pass
             for file in folder.iterdir():
                 if file.is_file():
                     rel = f"{folder.name}/{file.name}"
