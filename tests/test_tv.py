@@ -5,13 +5,13 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import tkinter as tk
 from tkinter import ttk
 
 from leonida_player_tool import (App, check_stream, clean_episode_name, collect_video_files,
                                 convert_for_tv, parse_m3u, probe_media, render_m3u,
-                                sanitize_media_name)
+                                sanitize_media_name, show_name_for)
 
 
 class TvHelpersTests(unittest.TestCase):
@@ -32,6 +32,12 @@ class TvHelpersTests(unittest.TestCase):
             files = collect_video_files([folder])
             self.assertEqual([f.name for f in files],
                              ["Show - S01E02 - Mijo.mp4", "Show - S01E10 - Finale.mkv"])
+
+    def test_season_folder_is_named_after_its_show(self):
+        self.assertEqual(show_name_for(Path(r"Z:\TV_Shows\Better Call Saul\Season 1")),
+                         "Better Call Saul")
+        self.assertEqual(show_name_for(Path(r"Z:\TV_Shows\Better Call Saul\S01")), "Better Call Saul")
+        self.assertEqual(show_name_for(Path(r"Z:\TV_Shows\Better Call Saul")), "Better Call Saul")
 
     def test_release_tags_are_dropped_from_display_names(self):
         self.assertEqual(clean_episode_name("Better Call Saul - S01E01 - Uno Bluray-1080p"),
@@ -114,6 +120,52 @@ class ConversionTests(unittest.TestCase):
             self.assertEqual((info["width"], info["height"]), (1920, 1080))
 
 
+class RemoteTvLibraryTests(unittest.TestCase):
+    def test_lists_and_deletes_remote_tv_files(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(Path, "home", return_value=Path(directory)):
+            app = App()
+            app.update()
+            ftp = MagicMock()
+            ftp.__enter__.return_value = ftp
+            sizes = {"tv.m3u": 100, "Episode 1.ts": 1000, "Episode 2.ts": 2000}
+            ftp.size.side_effect = lambda name: sizes.get(name)
+            ftp.nlst.return_value = ["Episode 1.ts", "Episode 2.ts"]
+            app.host.set("127.0.0.1")
+            app.tv_channels = [{"name": "Episode 1", "source": "/data/leonida/tv/Episode 1.ts"}]
+            app.save_tv_channels()
+
+            def walk(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from walk(child)
+
+            def interact():
+                library = next(w for w in app.winfo_children()
+                               if isinstance(w, tk.Toplevel) and w.title() == "PS5 TV library")
+                widgets = list(walk(library))
+                table = next(w for w in widgets if isinstance(w, ttk.Treeview))
+                self.assertEqual(set(table.get_children()), {"Episode 1.ts", "Episode 2.ts"})
+                self.assertEqual(table.set("Episode 1.ts", "playlist"), "✓")
+                table.selection_set(("Episode 1.ts", "Episode 2.ts"))
+                with patch("leonida_player_tool.messagebox.askyesno", return_value=True):
+                    next(w for w in widgets if isinstance(w, ttk.Button)
+                         and w["text"] == "Delete selected…").invoke()
+                ftp.delete.assert_any_call("Episode 1.ts")
+                ftp.delete.assert_any_call("Episode 2.ts")
+                ftp.storbinary.assert_called()
+                self.assertEqual(app.tv_channels, [])
+                next(w for w in widgets if isinstance(w, ttk.Button) and w["text"] == "Close").invoke()
+
+            app.show_tv_menu()
+            library_button = next(w for w in walk(app) if isinstance(w, ttk.Button)
+                                  and w["text"] == "PS5 TV library…")
+            with patch.object(app, "ftp_login", return_value=ftp):
+                app.after(200, interact)
+                library_button.invoke()
+            app.destroy()
+
+
 class TvWindowTests(unittest.TestCase):
     def test_window_renames_checks_and_removes_channels(self):
         with tempfile.TemporaryDirectory() as directory, \
@@ -146,7 +198,7 @@ class TvWindowTests(unittest.TestCase):
                 table.selection_set("0")
                 with patch("leonida_player_tool.simpledialog.askstring", return_value="Renamed"), \
                         patch("leonida_player_tool.check_stream", return_value=("OK", ["test"])):
-                    next(w for w in widgets if isinstance(w, ttk.Button) and w["text"] == "Rename…").invoke()
+                    next(w for w in widgets if isinstance(w, ttk.Button) and w["text"] == "Rename").invoke()
                     self.assertEqual(table.set("0", "name"), "Renamed")
                     self.assertIn("Renamed", app.tv_playlist_path.read_text(encoding="utf-8"))
                     next(w for w in widgets if isinstance(w, ttk.Button) and w["text"] == "Check all").invoke()

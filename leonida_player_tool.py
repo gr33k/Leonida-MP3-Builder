@@ -199,6 +199,13 @@ def sanitize_media_name(value, extension=".ts", taken=()):
     return value + extension
 
 
+def human_size(count):
+    for unit in ("B", "KB", "MB", "GB"):
+        if count < 1024 or unit == "GB":
+            return f"{count:.0f} {unit}" if unit == "B" else f"{count:.1f} {unit}"
+        count /= 1024
+
+
 def natural_key(value):
     return [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", value)]
 
@@ -223,6 +230,14 @@ def clean_episode_name(value):
                   r"10 ?bit|8 ?bit|proper|repack)\b.*$", "", name, flags=re.I)
     name = re.sub(r"\b(?:480|576|720|1080|2160)[pi]\b.*$", "", name, flags=re.I)
     return re.sub(r"\s+", " ", name).strip(" .-_") or value
+
+
+def show_name_for(folder):
+    """Name a season folder after its show instead of “Season 1”."""
+    folder = Path(folder)
+    if re.match(r"^(?:season|series|disc|s)\s*\d+$", folder.name, re.I):
+        return folder.parent.name
+    return folder.name
 
 
 def ffmpeg_path(saved=""):
@@ -1408,12 +1423,159 @@ class App(tk.Tk):
         with local.open("rb") as stream:
             ftp.storbinary(f"STOR {local.name}", stream, blocksize=256 * 1024, callback=block)
 
+    def show_remote_tv_library(self):
+        host = self.host.get().strip()
+        if not host:
+            self.settings()
+            host = self.host.get().strip()
+        if not host:
+            return
+        user, password = self.login.get("username", ""), self.login.get("password", "")
+        self.tv_status.set(f"Reading the PS5 TV library from {host}…")
+        self.update_idletasks()
+        ftp = None
+        try:
+            ftp = self.ftp_login(host, user, password, self.port)
+            ftp.sock.settimeout(300)
+            dialog = tk.Toplevel(self)
+            dialog.title("PS5 TV library")
+            dialog.configure(bg="#14141e")
+            dialog.geometry("680x470")
+            dialog.minsize(520, 330)
+            dialog.transient(self)
+            bg, panel, bar, ink, coral = "#14141e", "#201d2a", "#24202f", "#f5eff2", "#ff9b90"
+            head = tk.Frame(dialog, bg=bar, padx=18, pady=12)
+            head.pack(fill="x")
+            tk.Label(head, text="LEONIDA   /   TV LIBRARY", fg="#ffaaa1", bg=bar).pack(anchor="w")
+            tk.Label(head, text="On the PS5", font=("Segoe UI", 17, "bold"), fg=ink, bg=bar).pack(anchor="w")
+            summary = tk.Label(head, fg="#c8bdce", bg=bar, anchor="w")
+            summary.pack(anchor="w")
+            listing = ttk.Frame(dialog, padding=(14, 10))
+            listing.pack(fill="both", expand=True)
+            table = ttk.Treeview(listing, columns=("size", "playlist"), show="tree headings",
+                                 style="Library.Treeview", selectmode="extended")
+            table.column("#0", width=360, stretch=True)
+            table.heading("#0", text="File", anchor="w")
+            for name, text, width in (("size", "Size", 90), ("playlist", "In playlist", 80)):
+                table.heading(name, text=text, anchor="w")
+                table.column(name, width=width, anchor="w", stretch=False)
+            scroll = ttk.Scrollbar(listing, command=table.yview)
+            scroll.pack(side="right", fill="y")
+            table.configure(yscrollcommand=scroll.set)
+            table.pack(fill="both", expand=True)
+            buttons = ttk.Frame(dialog, padding=(14, 0, 14, 10))
+            buttons.pack(fill="x")
+            playlist_button = ttk.Button(buttons, text="Remove tv.m3u…")
+            playlist_button.pack(side="left")
+            ttk.Button(buttons, text="Delete selected…", style="Danger.TButton",
+                       command=lambda: delete_files()).pack(side="left", padx=6)
+            ttk.Button(buttons, text="Close", command=dialog.destroy).pack(side="right")
+            ttk.Button(buttons, text="Refresh", command=lambda: load()).pack(side="right", padx=6)
+
+            def load():
+                table.delete(*table.get_children())
+                ftp.cwd("/data/leonida")
+                try:
+                    has_playlist = ftp.size("tv.m3u") is not None
+                except ftplib.error_perm:
+                    has_playlist = False
+                playlist_button.configure(state="normal" if has_playlist else "disabled",
+                                          command=delete_playlist)
+                try:
+                    ftp.cwd(TV_MEDIA_DIR)
+                except ftplib.error_perm:
+                    summary.configure(text=f"No {TV_MEDIA_DIR} folder on the PS5 yet.   ·   {host}:{self.port}")
+                    return
+                entries = {}
+                for entry in ftp.nlst():
+                    name = entry.rstrip("/").split("/")[-1]
+                    if not name or name in (".", ".."):
+                        continue
+                    try:
+                        size = ftp.size(name)
+                    except ftplib.error_perm:
+                        continue
+                    if size is not None:
+                        entries[name] = size
+                referenced = {Path(c["source"]).name for c in self.tv_channels
+                              if c["source"].startswith(TV_MEDIA_DIR + "/")}
+                for name in sorted(entries, key=natural_key):
+                    table.insert("", "end", iid=name, values=(human_size(entries[name]),
+                                                             "✓" if name in referenced else ""))
+                summary.configure(text=f"{len(entries)} file(s) · {human_size(sum(entries.values()))}"
+                                       f"   ·   {host}:{self.port}   {TV_MEDIA_DIR}"
+                                       + ("" if has_playlist else "   ·   no tv.m3u"))
+
+            def delete_files():
+                names = list(table.selection())
+                if not names:
+                    return
+                if not messagebox.askyesno(
+                        "Delete TV media", f"Permanently delete {len(names)} file(s) from {TV_MEDIA_DIR}?",
+                        parent=dialog):
+                    return
+                deleted, errors = set(), []
+                for name in names:
+                    try:
+                        ftp.delete(name)
+                        deleted.add(name)
+                    except ftplib.error_perm as error:
+                        errors.append(f"{name}: {error}")
+                if errors:
+                    messagebox.showerror("Some files were not deleted", "\n".join(errors[:8]), parent=dialog)
+                if deleted:
+                    before = len(self.tv_channels)
+                    self.tv_channels = [
+                        c for c in self.tv_channels
+                        if not (c["source"].startswith(TV_MEDIA_DIR + "/")
+                                and Path(c["source"]).name in deleted)]
+                    self.save_tv_channels()
+                    removed = before - len(self.tv_channels)
+                    if removed and messagebox.askyesno(
+                            "Update the playlist",
+                            f"{removed} deleted channel(s) were removed from the local playlist.\n\n"
+                            "Upload the updated tv.m3u to the PS5 now?", parent=dialog):
+                        try:
+                            ftp.cwd("/data/leonida")
+                            ftp.storbinary("STOR tv.m3u",
+                                           io.BytesIO(render_m3u(self.tv_channels).encode("utf-8")))
+                        except Exception as error:
+                            messagebox.showerror("Playlist upload failed", str(error), parent=dialog)
+                load()
+
+            def delete_playlist():
+                if not messagebox.askyesno(
+                        "Remove tv.m3u", "Remove the TV playlist from the PS5?\n\nThe channels disappear "
+                        "from the TV menu until you upload a playlist again. Media files are kept.",
+                        parent=dialog):
+                    return
+                try:
+                    ftp.cwd("/data/leonida")
+                    ftp.delete("tv.m3u")
+                except ftplib.error_perm as error:
+                    messagebox.showerror("Could not remove tv.m3u", str(error), parent=dialog)
+                load()
+
+            load()
+            dialog.grab_set()
+            self.wait_window(dialog)
+            self.tv_status.set("PS5 TV library closed.")
+        except Exception as error:
+            self.tv_status.set("Could not read the PS5 TV library.")
+            messagebox.showerror("PS5 TV library failed", str(error))
+        finally:
+            if ftp is not None:
+                try:
+                    ftp.quit()
+                except Exception:
+                    ftp.close()
+
     def show_tv_menu(self):
         dialog = tk.Toplevel(self)
         dialog.title("TV channels · Leonida MP3 Builder")
         dialog.configure(bg="#14141e")
-        dialog.geometry("800x600")
-        dialog.minsize(640, 460)
+        dialog.geometry("860x620")
+        dialog.minsize(700, 500)
         dialog.transient(self)
         bg, panel, bar, ink, coral = "#14141e", "#201d2a", "#24202f", "#f5eff2", "#ff9b90"
         head = tk.Frame(dialog, bg=bar, padx=18, pady=12)
@@ -1502,7 +1664,7 @@ class App(tk.Tk):
             refresh(len(self.tv_channels) - 1)
             self.tv_status.set(f"{status}: {notes[0]}")
 
-        def convert_files(paths, group="Leonida TV"):
+        def convert_files(paths, group="Leonida TV", show=""):
             exe = convert_choice()
             if exe is None or not paths:
                 return
@@ -1526,6 +1688,8 @@ class App(tk.Tk):
             added, skipped, errors = 0, 0, []
             for number, path in enumerate(paths, 1):
                 display = clean_episode_name(path.stem)[:80]
+                if show and show.casefold() not in display.casefold():
+                    display = f"{show} - {display}"[:80]
                 name = sanitize_media_name(display, ".ts", taken)
                 source = f"{TV_MEDIA_DIR}/{name}"
                 if source.casefold() in existing_sources:
@@ -1595,10 +1759,11 @@ class App(tk.Tk):
                     pass
             note = (f"\n\n{reencode} of them need re-encoding and can take minutes each."
                     if reencode else "\n\nThey are H.264 and convert quickly.")
+            show = show_name_for(path)
             if messagebox.askyesno("Add folder", f"Add {len(files)} video file(s) from\n{path}?"
-                                   f"{note}\n\nEach one becomes a channel, in episode order.",
+                                   f"{note}\n\nEach one becomes a “{show}” channel, in episode order.",
                                    parent=dialog):
-                convert_files(files, Path(path).name)
+                convert_files(files, show, show)
 
         def rename():
             index = selected()
@@ -1797,20 +1962,31 @@ class App(tk.Tk):
         install.pack(side="right")
         ttk.Button(converter, text="Locate…", command=locate_ffmpeg).pack(side="right", padx=4)
 
-        for text, command in (("＋ Stream…", add_stream), ("＋ Local video…", add_local),
-                              ("＋ Folder…", add_folder), ("Rename…", rename), ("Remove", remove),
+        for text, command in (("＋ Stream", add_stream), ("＋ Video", add_local),
+                              ("＋ Folder", add_folder), ("Rename", rename), ("Remove", remove),
                               ("↑", lambda: move(-1)), ("↓", lambda: move(1)),
                               ("Check all", check_all)):
             ttk.Button(tools, text=text, command=command).pack(side="left", padx=(0, 5))
         count = ttk.Label(tools)
         count.pack(side="right")
-        folder = ttk.Button(footer, text=f"Media folder: {self.tv_media_dir.name}", command=choose_folder)
+
+        def manage_remote():
+            self.show_remote_tv_library()
+            refresh()
+
+        first_row = ttk.Frame(footer)
+        first_row.pack(fill="x")
+        ttk.Button(first_row, text="Open…", command=open_file).pack(side="left")
+        ttk.Button(first_row, text="Save as…", command=save_as).pack(side="left", padx=5)
+        ttk.Button(first_row, text="Close", command=dialog.destroy).pack(side="right")
+        second_row = ttk.Frame(footer)
+        second_row.pack(fill="x", pady=(6, 0))
+        folder = ttk.Button(second_row, text=f"Media folder: {self.tv_media_dir.name}", command=choose_folder)
         folder.pack(side="left")
-        ttk.Button(footer, text="Upload to PS5", style="Accent.TButton",
+        ttk.Button(second_row, text="PS5 TV library…", command=manage_remote).pack(side="left", padx=5)
+        ttk.Button(second_row, text="Upload to PS5", style="Accent.TButton",
                    command=upload).pack(side="right")
-        ttk.Button(footer, text="Download from PS5", command=download).pack(side="right", padx=5)
-        ttk.Button(footer, text="Save as…", command=save_as).pack(side="right")
-        ttk.Button(footer, text="Open…", command=open_file).pack(side="right", padx=5)
+        ttk.Button(second_row, text="Download from PS5", command=download).pack(side="right", padx=5)
         table.bind("<<TreeviewSelect>>", show_details)
         if not self.tv_channels:
             self.load_tv_channels()
