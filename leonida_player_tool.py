@@ -1601,10 +1601,10 @@ class App(tk.Tk):
         ttk.Separator(dialog).grid(row=2, column=0, sticky="ew")
         listing = ttk.Frame(dialog, padding=(14, 4))
         listing.grid(row=3, column=0, sticky="nsew")
-        table = ttk.Treeview(listing, columns=("name", "source", "kind", "status"), show="headings",
+        table = ttk.Treeview(listing, columns=("name", "source", "kind", "status", "ps5"), show="headings",
                              selectmode="browse", style="Library.Treeview")
-        for name, text, width in (("name", "Channel", 180), ("source", "Source", 330),
-                                  ("kind", "Type", 95), ("status", "Status", 110)):
+        for name, text, width in (("name", "Channel", 140), ("source", "Source", 230),
+                                  ("kind", "Type", 80), ("status", "Status", 95), ("ps5", "PS5", 100)):
             table.heading(name, text=text, anchor="w")
             table.column(name, width=width, anchor="w", stretch=name in ("name", "source"))
         scroll = ttk.Scrollbar(listing, command=table.yview)
@@ -1623,10 +1623,11 @@ class App(tk.Tk):
         self.tv_meter.grid(row=5, column=0, sticky="ew", padx=14, pady=(6, 2))
         tk.Label(dialog, textvariable=self.tv_status, bg=bg, fg="#d9c6d3",
                  anchor="w").grid(row=6, column=0, sticky="ew", padx=14)
-        converter = ttk.Frame(dialog, padding=(14, 0))
+        converter = ttk.Frame(dialog, padding=(14, 6, 14, 2))
         converter.grid(row=7, column=0, sticky="ew")
-        converter_label = ttk.Label(converter)
-        converter_label.pack(side="left")
+        converter.columnconfigure(0, weight=1)
+        converter_label = ttk.Label(converter, anchor="w")
+        converter_label.grid(row=0, column=0, sticky="ew")
         ttk.Separator(dialog).grid(row=8, column=0, sticky="ew")
         footer = tk.Frame(dialog, bg=bar, padx=14, pady=8)
         footer.grid(row=9, column=0, sticky="ew")
@@ -1654,7 +1655,8 @@ class App(tk.Tk):
                 status = channel.get("status", "Not checked")
                 tone = ("good" if status in ("Ready", "OK") else
                         "warn" if status in ("Maybe", "On console", "Local", "Not checked") else "bad")
-                table.insert("", "end", iid=str(i), values=(channel["name"], channel["source"], kind, status),
+                table.insert("", "end", iid=str(i), values=(channel["name"], channel["source"], kind, status,
+                                                            channel.get("ps5", "Not checked")),
                              tags=(("stripe",) if i % 2 else ()) + (tone,))
             total = len(self.tv_channels)
             count.configure(text=f"{total} channel{'s' if total != 1 else ''}")
@@ -1834,6 +1836,67 @@ class App(tk.Tk):
             self.tv_status.set("Playlist checked.")
             show_details()
 
+        def check_ps5():
+            host = self.host.get().strip()
+            if not host:
+                self.settings()
+                host = self.host.get().strip()
+            if not host:
+                return
+            user, password = self.login.get("username", ""), self.login.get("password", "")
+            self.tv_status.set(f"Comparing with {host}:{self.port}…")
+            dialog.update_idletasks()
+            try:
+                with self.ftp_login(host, user, password, self.port) as ftp:
+                    ftp.cwd("/data/leonida")
+                    playlist = set()
+                    try:
+                        data = io.BytesIO()
+                        ftp.retrbinary("RETR tv.m3u", data.write)
+                        playlist = {line.strip() for line in
+                                    data.getvalue().decode("utf-8", "replace").splitlines()
+                                    if line.strip() and not line.startswith("#")}
+                    except ftplib.error_perm:
+                        pass
+                    media = {}
+                    try:
+                        ftp.cwd(TV_MEDIA_DIR)
+                        for entry in ftp.nlst():
+                            name = entry.rstrip("/").split("/")[-1]
+                            if name in (".", ".."):
+                                continue
+                            try:
+                                size = ftp.size(name)
+                            except ftplib.error_perm:
+                                continue
+                            if size is not None:
+                                media[name] = size
+                    except ftplib.error_perm:
+                        pass
+                synced = 0
+                for n, channel in enumerate(self.tv_channels):
+                    if channel["source"].startswith(("http://", "https://")):
+                        channel["ps5"] = "In playlist" if channel["source"] in playlist else "Not in playlist"
+                        synced += channel["source"] in playlist
+                    else:
+                        local = self.tv_local_file(channel)
+                        remote = media.get(Path(channel["source"]).name)
+                        if local is None or not local.is_file():
+                            channel["ps5"] = "No local file"
+                        elif remote is None:
+                            channel["ps5"] = "Not uploaded"
+                        elif remote == local.stat().st_size:
+                            channel["ps5"] = "Synced"
+                            synced += 1
+                        else:
+                            channel["ps5"] = "Changed"
+                    table.set(str(n), "ps5", channel["ps5"])
+                self.tv_meter.configure(value=100)
+                self.tv_status.set(f"PS5 sync: {synced} of {len(self.tv_channels)} channel(s) up to date.")
+            except Exception as error:
+                self.tv_status.set("Could not check the PS5.")
+                messagebox.showerror("PS5 sync check failed", str(error), parent=dialog)
+
         def upload():
             if not self.tv_channels:
                 messagebox.showinfo("TV channels", "Add at least one channel first.", parent=dialog)
@@ -1877,6 +1940,10 @@ class App(tk.Tk):
                         ftp.cwd("/data/leonida")
                     ftp.storbinary("STOR tv.m3u",
                                    io.BytesIO(render_m3u(self.tv_channels).encode("utf-8")))
+                for channel in self.tv_channels:
+                    channel["ps5"] = ("In playlist" if channel["source"].startswith(("http://", "https://"))
+                                      else "Synced")
+                refresh()
                 self.tv_meter.configure(value=100)
                 self.tv_status.set(f"Uploaded tv.m3u · {sent} video(s) sent, "
                                    f"{len(local_files) - sent} already on the PS5.")
@@ -1980,9 +2047,9 @@ class App(tk.Tk):
             converter_label.configure(text=f"Video converter: {exe}" if exe else "Video converter: ffmpeg not found")
             install.state(["disabled"] if exe else ["!disabled"])
 
-        install = ttk.Button(converter, text="Install ffmpeg", command=install_ffmpeg)
-        install.pack(side="right")
-        ttk.Button(converter, text="Locate…", command=locate_ffmpeg).pack(side="right", padx=4)
+        install = ttk.Button(converter, text="Install ffmpeg", command=install_ffmpeg, padding=(10, 4))
+        install.grid(row=0, column=2, padx=(8, 0))
+        ttk.Button(converter, text="Locate…", command=locate_ffmpeg, padding=(10, 4)).grid(row=0, column=1)
 
         for text, command in (("＋ Stream", add_stream), ("＋ Video", add_local),
                               ("＋ Folder", add_folder)):
@@ -2000,6 +2067,7 @@ class App(tk.Tk):
         ttk.Button(first_row, text="Open…", command=open_file).pack(side="left")
         ttk.Button(first_row, text="Save as…", command=save_as).pack(side="left", padx=5)
         ttk.Button(first_row, text="Check all", command=check_all).pack(side="left")
+        ttk.Button(first_row, text="Check PS5 sync", command=check_ps5).pack(side="left", padx=(5, 0))
         ttk.Button(first_row, text="Close", command=dialog.destroy).pack(side="right")
         second_row = tk.Frame(footer, bg=bar)
         second_row.pack(fill="x", pady=(7, 0))

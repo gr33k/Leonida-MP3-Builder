@@ -177,6 +177,7 @@ class TvWindowTests(unittest.TestCase):
             video.write_bytes(b"\x47" + b"\0" * 376)
             app = App()
             app.update()
+            app.host.set("127.0.0.1")
             app.tv_channels = [
                 {"name": "Show", "source": "/data/leonida/tv/show.ts", "kind": "Local video",
                  "status": "Ready", "local": str(video)},
@@ -203,7 +204,18 @@ class TvWindowTests(unittest.TestCase):
                     self.assertIn("Renamed", app.tv_playlist_path.read_text(encoding="utf-8"))
                     next(w for w in widgets if isinstance(w, ttk.Button) and w["text"] == "Check all").invoke()
                     self.assertEqual(table.set("0", "status"), "Ready")
-                    next(w for w in widgets if isinstance(w, ttk.Button) and w["text"] == "Remove").invoke()
+                ftp = MagicMock()
+                ftp.__enter__.return_value = ftp
+                ftp.nlst.return_value = ["show.ts"]
+                ftp.size.side_effect = lambda name: video.stat().st_size if name == "show.ts" else None
+                ftp.retrbinary.side_effect = lambda command, callback: callback(
+                    b"#EXTM3U\nhttps://example.com/live.m3u8\n")
+                with patch.object(app, "ftp_login", return_value=ftp):
+                    next(w for w in widgets if isinstance(w, ttk.Button)
+                         and w["text"] == "Check PS5 sync").invoke()
+                self.assertEqual(table.set("0", "ps5"), "Synced")
+                self.assertEqual(table.set("1", "ps5"), "In playlist")
+                next(w for w in widgets if isinstance(w, ttk.Button) and w["text"] == "Remove").invoke()
                 self.assertEqual(len(app.tv_channels), 1)
                 done.append(True)
                 dialog.destroy()
