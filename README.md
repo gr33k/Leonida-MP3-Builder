@@ -30,7 +30,16 @@
 - **Manage local and console libraries.** Filter and sort the build queue, bring previously built songs back into it, or select songs to remove from either library.
 - **Send only what you need.** Upload new and changed files, fill missing files only, or force a one-time full re-upload from the chevron next to **Build + upload**. Changed covers are detected by content.
 - **Remember your connection.** Set the IP, port and remote folder once; optionally store the login in Windows Credential Manager or macOS Keychain.
-- **Run your own TV channels.** Edit the `/data/leonida/tv.m3u` playlist, add HLS or MPEG-TS stream URLs with a compatibility check, and turn local videos into H.264/AAC MPEG-TS files with console-safe names. The TV window uploads the playlist and media to the PS5 in one step.
+
+## TV channels
+
+The app also feeds the mod menu’s **TV Menu**: your own channels on the televisions in the game. Edit the playlist, check stream URLs, convert local videos, and send everything to the PS5.
+
+![Leonida MP3 Builder TV channels window: six channels with PS5 sync states, a test HLS stream, and Upload to PS5](assets/tv-channels.png)
+
+- **Streams:** add HLS or MPEG-TS URLs; the checker reports **OK**, **Login**, **Encrypted**, **Unsupported** or **Error** before you upload.
+- **Local videos:** MP4, MKV, AVI, MOV, WMV, WebM and more become H.264/AAC MPEG-TS, capped at 1080p with console-safe names. **＋ Folder** imports a whole season in episode order.
+- **PS5 sync:** the **PS5** column shows what is uploaded or in the playlist, and **Check PS5 sync** compares file sizes with the console. The **PS5 TV library** window lists remote TV media so you can delete files or the playlist.
 
 ## Run from source
 

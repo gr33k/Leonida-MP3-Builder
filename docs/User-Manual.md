@@ -35,6 +35,8 @@ Open **TV channels** in the app to edit that playlist:
 - **Rename…**, **Remove**, **↑** and **↓** organize the channel list. Removing a channel never deletes its media file.
 - **Check all** re-tests every entry.
 - **Open…** and **Save as…** load or export an M3U file.
+- **Check PS5 sync** compares the playlist with the console. The **PS5** column shows **Synced** or **Changed** for local videos, and **In playlist** or **Not in playlist** for streams.
+- **PS5 TV library…** lists the media in `/data/leonida/tv` with sizes, marks the files your playlist uses, and can delete selected files or remove `tv.m3u`.
 - **Download from PS5** pulls the current playlist for editing; **Upload to PS5** writes `tv.m3u` and sends any local videos that are not already on the console.
 
 Local videos are kept in `Documents/LeonidaTV` (the folder button changes it) and uploaded to `/data/leonida/tv`. Converted episodes are large, so point the media folder at a drive with plenty of free space before adding a whole season. File names are made ASCII-safe and unique, with Windows-reserved names avoided, so the console filesystem and the game see simple paths. Subtitles, chapters and extra data streams are dropped during conversion.
