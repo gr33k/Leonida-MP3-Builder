@@ -9,8 +9,9 @@ from unittest.mock import patch
 import tkinter as tk
 from tkinter import ttk
 
-from leonida_player_tool import (App, check_stream, convert_for_tv, parse_m3u,
-                                probe_media, render_m3u, sanitize_media_name)
+from leonida_player_tool import (App, check_stream, clean_episode_name, collect_video_files,
+                                convert_for_tv, parse_m3u, probe_media, render_m3u,
+                                sanitize_media_name)
 
 
 class TvHelpersTests(unittest.TestCase):
@@ -20,6 +21,23 @@ class TvHelpersTests(unittest.TestCase):
         self.assertEqual(sanitize_media_name("Show", ".ts", {"Show.ts"}), "Show (2).ts")
         self.assertEqual(sanitize_media_name("  ..  "), "TV channel.ts")
         self.assertLessEqual(len(sanitize_media_name("x" * 200)), 67)
+
+    def test_folder_scan_takes_videos_in_episode_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "Season 1"
+            folder.mkdir()
+            for name in ("Show - S01E10 - Finale.mkv", "Show - S01E02 - Mijo.mp4",
+                         "Show - S01E02 - Mijo.nfo", "thumb.jpg", "notes.txt"):
+                (folder / name).write_bytes(b"x")
+            files = collect_video_files([folder])
+            self.assertEqual([f.name for f in files],
+                             ["Show - S01E02 - Mijo.mp4", "Show - S01E10 - Finale.mkv"])
+
+    def test_release_tags_are_dropped_from_display_names(self):
+        self.assertEqual(clean_episode_name("Better Call Saul - S01E01 - Uno Bluray-1080p"),
+                         "Better Call Saul - S01E01 - Uno")
+        self.assertEqual(clean_episode_name("Show.S01E02.720p.WEB-DL.x264"), "Show S01E02")
+        self.assertEqual(clean_episode_name("Marathon"), "Marathon")
 
     def test_playlist_round_trip_keeps_attrs_and_names(self):
         text = ('\ufeff#EXTM3U\n#EXTINF:-1 group-title="Movies" tvg-logo="x.png",My Movie\n'

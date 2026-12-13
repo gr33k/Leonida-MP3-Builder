@@ -31,12 +31,13 @@ Open **TV channels** in the app to edit that playlist:
 
 - **Stream…** adds a channel by URL. The app checks it right away and reports **OK**, **Login**, **Encrypted**, **Unsupported** or **Error**. HLS and MPEG-TS with H.264 video play; DASH (`.mpd`), encrypted streams and servers that need a login do not.
 - **Local video…** accepts common video files (MP4, MKV, AVI, MOV, WMV, WebM, MPEG, TS and more) and converts them to H.264 video with AAC audio in an MPEG-TS container. Video that is already H.264 at 1080p or below is copied without re-encoding; anything else is scaled to fit 1920×1080 and re-encoded.
+- **＋ Folder…** adds every supported video inside a folder and its subfolders, in episode order. Use it on a season folder such as `Z:\TV_Shows\Better Call Saul\Season 1`: JPG, NFO and other sidecar files are ignored, release tags like `Bluray-1080p` are dropped from channel names, and episodes already in the playlist are skipped. The confirmation says how many files need re-encoding, since those take minutes each.
 - **Rename…**, **Remove**, **↑** and **↓** organize the channel list. Removing a channel never deletes its media file.
 - **Check all** re-tests every entry.
 - **Open…** and **Save as…** load or export an M3U file.
 - **Download from PS5** pulls the current playlist for editing; **Upload to PS5** writes `tv.m3u` and sends any local videos that are not already on the console.
 
-Local videos are kept in `Documents/LeonidaTV` (the folder button changes it) and uploaded to `/data/leonida/tv`. File names are made ASCII-safe and unique, with Windows-reserved names avoided, so the console filesystem and the game see simple paths. Subtitles, chapters and extra data streams are dropped during conversion.
+Local videos are kept in `Documents/LeonidaTV` (the folder button changes it) and uploaded to `/data/leonida/tv`. Converted episodes are large, so point the media folder at a drive with plenty of free space before adding a whole season. File names are made ASCII-safe and unique, with Windows-reserved names avoided, so the console filesystem and the game see simple paths. Subtitles, chapters and extra data streams are dropped during conversion.
 
 Video conversion needs **ffmpeg**. The TV window shows whether it was found, and offers **Install ffmpeg** (winget) or **Locate…** if you already have `ffmpeg.exe`.
 

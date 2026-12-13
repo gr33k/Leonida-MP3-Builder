@@ -199,6 +199,32 @@ def sanitize_media_name(value, extension=".ts", taken=()):
     return value + extension
 
 
+def natural_key(value):
+    return [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", value)]
+
+
+def collect_video_files(paths):
+    """Expand files and folders into supported video files, in natural order."""
+    files = []
+    for path in paths:
+        path = Path(path)
+        if path.is_dir():
+            files.extend(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in VIDEO_TYPES)
+        elif path.is_file() and path.suffix.lower() in VIDEO_TYPES:
+            files.append(path)
+    return sorted(dict.fromkeys(files), key=lambda p: natural_key(str(p)))
+
+
+def clean_episode_name(value):
+    """Drop release tags from a display name; the media file keeps its own name."""
+    name = re.sub(r"[._]+", " ", value)
+    name = re.sub(r"\s*[-–]?\s*\b(?:blu-?ray|brrip|bdrip|web[- ]?dl|webrip|hdtv|dvdrip|remux|"
+                  r"x26[45]|h\.?26[45]|hevc|av1|aac\d?|ac3|eac3|dts(?:-hd)?|ddp?\d?(?:\.\d)?|"
+                  r"10 ?bit|8 ?bit|proper|repack)\b.*$", "", name, flags=re.I)
+    name = re.sub(r"\b(?:480|576|720|1080|2160)[pi]\b.*$", "", name, flags=re.I)
+    return re.sub(r"\s+", " ", name).strip(" .-_") or value
+
+
 def ffmpeg_path(saved=""):
     candidates = [Path(saved)] if saved else []
     found = shutil.which("ffmpeg")
@@ -1476,24 +1502,38 @@ class App(tk.Tk):
             refresh(len(self.tv_channels) - 1)
             self.tv_status.set(f"{status}: {notes[0]}")
 
-        def add_local():
+        def convert_files(paths, group="Leonida TV"):
             exe = convert_choice()
-            if exe is None:
-                return
-            paths = filedialog.askopenfilenames(
-                parent=dialog, title="Add videos to the TV playlist",
-                filetypes=[("Video files", " ".join("*" + ext for ext in VIDEO_TYPES)), ("All files", "*.*")])
-            if not paths:
+            if exe is None or not paths:
                 return
             self.tv_media_dir.mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(self.tv_media_dir).free
+            if free < 2 * 1024 ** 3:
+                answer = messagebox.askyesnocancel(
+                    "Low disk space", f"Only {free / 1024 ** 3:.1f} GB free in\n{self.tv_media_dir}\n\n"
+                    "A converted episode can be over 1 GB.\n\n"
+                    "Yes: continue anyway   ·   No: choose another folder   ·   Cancel: stop",
+                    parent=dialog)
+                if answer is None:
+                    return
+                if not answer:
+                    choose_folder()
+                    if shutil.disk_usage(self.tv_media_dir).free < 2 * 1024 ** 3:
+                        return
             taken = {p.name for p in self.tv_media_dir.iterdir() if p.is_file()}
-            added, errors = 0, []
-            for path in paths:
-                path = Path(path)
-                name = sanitize_media_name(path.stem, ".ts", taken)
+            existing_sources = {c["source"].casefold() for c in self.tv_channels}
+            existing_names = {c["name"].casefold() for c in self.tv_channels}
+            added, skipped, errors = 0, 0, []
+            for number, path in enumerate(paths, 1):
+                display = clean_episode_name(path.stem)[:80]
+                name = sanitize_media_name(display, ".ts", taken)
+                source = f"{TV_MEDIA_DIR}/{name}"
+                if source.casefold() in existing_sources:
+                    skipped += 1
+                    continue
                 taken.add(name)
                 target = self.tv_media_dir / name
-                self.tv_status.set(f"Converting {path.name}…")
+                self.tv_status.set(f"Converting {number} of {len(paths)}: {path.name}")
                 self.tv_meter.configure(value=0)
                 dialog.update_idletasks()
 
@@ -1506,18 +1546,59 @@ class App(tk.Tk):
                 except (OSError, ValueError, RuntimeError) as error:
                     errors.append(f"{path.name}: {error}")
                     continue
-                display = re.sub(r"[\r\n]+", " ", path.stem).strip()[:80] or target.stem
+                unique, suffix = display, 2
+                while unique.casefold() in existing_names:
+                    unique = f"{display} ({suffix})"
+                    suffix += 1
+                existing_names.add(unique.casefold())
+                existing_sources.add(source.casefold())
                 self.tv_channels.append({
-                    "name": display, "source": f"{TV_MEDIA_DIR}/{name}", "kind": "Local video",
+                    "name": unique, "source": source, "kind": "Local video", "group": group,
                     "status": "Ready", "local": str(target),
                     "notes": ["H.264/AAC MPEG-TS, ready for the PS5."]})
                 added += 1
                 self.save_tv_channels()
                 refresh(len(self.tv_channels) - 1)
             self.tv_meter.configure(value=100 if not errors else 0)
-            self.tv_status.set(f"Converted {added} video(s)" + (f" · {len(errors)} failed" if errors else ""))
+            self.tv_status.set(f"Converted {added} video(s)"
+                               + (f" · {skipped} already listed" if skipped else "")
+                               + (f" · {len(errors)} failed" if errors else ""))
             if errors:
                 messagebox.showwarning("Some videos were not added", "\n".join(errors[:6]), parent=dialog)
+
+        def add_local():
+            paths = filedialog.askopenfilenames(
+                parent=dialog, title="Add videos to the TV playlist",
+                filetypes=[("Video files", " ".join("*" + ext for ext in VIDEO_TYPES)), ("All files", "*.*")])
+            if paths:
+                convert_files([Path(path) for path in paths])
+
+        def add_folder():
+            path = filedialog.askdirectory(parent=dialog, title="Add every video in a folder")
+            if not path:
+                return
+            files = collect_video_files([path])
+            if not files:
+                messagebox.showinfo("No videos", f"No supported video files were found in\n{path}.",
+                                    parent=dialog)
+                return
+            exe = convert_choice()
+            if exe is None:
+                return
+            reencode = 0
+            for file in files:
+                try:
+                    info = probe_media(file, exe)
+                    if info["video"] != "h264" or info["width"] > 1920 or info["height"] > 1080:
+                        reencode += 1
+                except (OSError, ValueError, RuntimeError):
+                    pass
+            note = (f"\n\n{reencode} of them need re-encoding and can take minutes each."
+                    if reencode else "\n\nThey are H.264 and convert quickly.")
+            if messagebox.askyesno("Add folder", f"Add {len(files)} video file(s) from\n{path}?"
+                                   f"{note}\n\nEach one becomes a channel, in episode order.",
+                                   parent=dialog):
+                convert_files(files, Path(path).name)
 
         def rename():
             index = selected()
@@ -1717,7 +1798,7 @@ class App(tk.Tk):
         ttk.Button(converter, text="Locate…", command=locate_ffmpeg).pack(side="right", padx=4)
 
         for text, command in (("＋ Stream…", add_stream), ("＋ Local video…", add_local),
-                              ("Rename…", rename), ("Remove", remove),
+                              ("＋ Folder…", add_folder), ("Rename…", rename), ("Remove", remove),
                               ("↑", lambda: move(-1)), ("↓", lambda: move(1)),
                               ("Check all", check_all)):
             ttk.Button(tools, text=text, command=command).pack(side="left", padx=(0, 5))
