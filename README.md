@@ -5,7 +5,7 @@
 
 <p align="center">
   Your MP3s on <strong>Leonida Play</strong>, the radio station in the <strong>Leonida Mod Menu</strong>.<br>
-  Match cover art, build your library locally, and sync it to your PS5.
+  Match cover art, build your library locally, and sync it to your PS5. Custom TV channels too.
 </p>
 
 <p align="center">
@@ -30,6 +30,7 @@
 - **Manage local and console libraries.** Filter and sort the build queue, bring previously built songs back into it, or select songs to remove from either library.
 - **Send only what you need.** Upload new and changed files, fill missing files only, or force a one-time full re-upload from the chevron next to **Build + upload**. Changed covers are detected by content.
 - **Remember your connection.** Set the IP, port and remote folder once; optionally store the login in Windows Credential Manager or macOS Keychain.
+- **Run your own TV channels.** Edit the `/data/leonida/tv.m3u` playlist, add HLS or MPEG-TS stream URLs with a compatibility check, and turn local videos into H.264/AAC MPEG-TS files with console-safe names. The TV window uploads the playlist and media to the PS5 in one step.
 
 ## Run from source
 

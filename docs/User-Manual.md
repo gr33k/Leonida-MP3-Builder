@@ -23,6 +23,23 @@ LeonidaPlayer/
 - **Use custom artwork:** Select the track and click **Choose image…**. Under **Settings**, turn off **Auto-match during build** if you want a fully manual workflow.
 - **Revisit a built track:** Open **Local builds**, select tracks, then **Add to queue → Match all → Rescan all**. Leave **Keep existing cover images** checked to protect custom art. Uncheck it to replace a wrong cover, then build again.
 
+## TV channels
+
+The mod menu’s **TV Menu** plays your own channels on the televisions in the game. Put an M3U playlist at `/data/leonida/tv.m3u`, pick a channel in the menu, then at a TV hold **L2** and go right past Weazel News to **“Leonida M3U”**.
+
+Open **TV channels** in the app to edit that playlist:
+
+- **Stream…** adds a channel by URL. The app checks it right away and reports **OK**, **Login**, **Encrypted**, **Unsupported** or **Error**. HLS and MPEG-TS with H.264 video play; DASH (`.mpd`), encrypted streams and servers that need a login do not.
+- **Local video…** accepts common video files (MP4, MKV, AVI, MOV, WMV, WebM, MPEG, TS and more) and converts them to H.264 video with AAC audio in an MPEG-TS container. Video that is already H.264 at 1080p or below is copied without re-encoding; anything else is scaled to fit 1920×1080 and re-encoded.
+- **Rename…**, **Remove**, **↑** and **↓** organize the channel list. Removing a channel never deletes its media file.
+- **Check all** re-tests every entry.
+- **Open…** and **Save as…** load or export an M3U file.
+- **Download from PS5** pulls the current playlist for editing; **Upload to PS5** writes `tv.m3u` and sends any local videos that are not already on the console.
+
+Local videos are kept in `Documents/LeonidaTV` (the folder button changes it) and uploaded to `/data/leonida/tv`. File names are made ASCII-safe and unique, with Windows-reserved names avoided, so the console filesystem and the game see simple paths. Subtitles, chapters and extra data streams are dropped during conversion.
+
+Video conversion needs **ffmpeg**. The TV window shows whether it was found, and offers **Install ffmpeg** (winget) or **Locate…** if you already have `ffmpeg.exe`.
+
 ## Connect the PS5
 
 Start the FTP service on the PS5. In **Settings**, enter the console’s IP and FTP port (default `2121`), choose anonymous login or enter the service’s credentials, and set the remote music folder (default `/data/leonida/player`). **Test connection** checks the login and opens the folder without transferring files. Choose **Save settings** when it succeeds.
@@ -46,6 +63,8 @@ Start the FTP service on the PS5. In **Settings**, enter the console’s IP and 
 **No confident match.** Enter the main artist and the song title without uploader tags. For example, try `Ride Wit Me` and `Nelly`. You can also choose artwork manually and build without online matching.
 
 **FTP test fails.** Verify the console IP and port against the running FTP service. Check the login and confirm the destination is an existing absolute path accessible to that account.
+
+**A TV channel is marked Login, Encrypted or Unsupported.** The TV menu cannot play streams that need a login, are encrypted (DRM or HLS AES keys), use DASH, or carry non-H.264 video. Try the provider’s plain HLS or MPEG-TS URL. A **Maybe** result only means the server did not identify its content clearly; test it on the console.
 
 ## Package the Windows app
 

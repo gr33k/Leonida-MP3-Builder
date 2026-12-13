@@ -1,0 +1,146 @@
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+import tkinter as tk
+from tkinter import ttk
+
+from leonida_player_tool import (App, check_stream, convert_for_tv, parse_m3u,
+                                probe_media, render_m3u, sanitize_media_name)
+
+
+class TvHelpersTests(unittest.TestCase):
+    def test_names_are_console_safe_and_unique(self):
+        self.assertEqual(sanitize_media_name("Café del Mar: Live?"), "Cafe del Mar Live.ts")
+        self.assertEqual(sanitize_media_name("CON"), "TV channel.ts")
+        self.assertEqual(sanitize_media_name("Show", ".ts", {"Show.ts"}), "Show (2).ts")
+        self.assertEqual(sanitize_media_name("  ..  "), "TV channel.ts")
+        self.assertLessEqual(len(sanitize_media_name("x" * 200)), 67)
+
+    def test_playlist_round_trip_keeps_attrs_and_names(self):
+        text = ('\ufeff#EXTM3U\n#EXTINF:-1 group-title="Movies" tvg-logo="x.png",My Movie\n'
+                "https://example.com/movie.m3u8\n#EXTINF:-1,Local\n/data/leonida/tv/Local.ts\n")
+        channels = parse_m3u(text)
+        self.assertEqual([c["name"] for c in channels], ["My Movie", "Local"])
+        self.assertEqual(channels[0]["group"], "Movies")
+        self.assertEqual(channels[0]["logo"], "x.png")
+        self.assertEqual(parse_m3u(render_m3u(channels)), channels)
+
+
+class StreamCheckTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        ts = (b"\x47" + b"\0" * 187) * 3
+
+        class Handler(BaseHTTPRequestHandler):
+            routes = {
+                "/ok.m3u8": (200, "application/vnd.apple.mpegurl",
+                             b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,CODECS=\"avc1.4d401f,mp4a.40.2\"\na.m3u8\n"),
+                "/enc.m3u8": (200, "application/vnd.apple.mpegurl",
+                              b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\na.ts\n"),
+                "/hevc.m3u8": (200, "application/vnd.apple.mpegurl",
+                               b"#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"hvc1.1.6.L93.B0\"\na.m3u8\n"),
+                "/live.ts": (200, "video/mp2t", ts),
+                "/login.ts": (401, "text/plain", b"no"),
+            }
+
+            def do_GET(self):
+                status, kind, body = self.routes.get(self.path, (404, "text/plain", b"missing"))
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.base = f"http://127.0.0.1:{cls.server.server_port}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def test_hls_and_mpeg_ts(self):
+        self.assertEqual(check_stream(self.base + "/ok.m3u8")[0], "OK")
+        self.assertEqual(check_stream(self.base + "/live.ts")[0], "OK")
+
+    def test_rejects_what_the_menu_cannot_play(self):
+        self.assertEqual(check_stream("https://example.com/stream.mpd")[0], "Unsupported")
+        self.assertEqual(check_stream(self.base + "/enc.m3u8")[0], "Encrypted")
+        self.assertEqual(check_stream(self.base + "/hevc.m3u8")[0], "Unsupported")
+        self.assertEqual(check_stream(self.base + "/login.ts")[0], "Login")
+
+    def test_local_path_is_not_requested(self):
+        self.assertEqual(check_stream("/data/leonida/tv/show.ts")[0], "Local")
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not installed")
+class ConversionTests(unittest.TestCase):
+    def test_convert_keeps_h264_and_caps_resolution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / "clip.mp4"
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                            "testsrc=size=2560x1440:rate=24:duration=2", "-c:v", "libx264",
+                            "-pix_fmt", "yuv420p", str(source)], check=True)
+            target = convert_for_tv(source, folder / "clip.ts")
+            info = probe_media(target)
+            self.assertEqual(info["video"], "h264")
+            self.assertEqual((info["width"], info["height"]), (1920, 1080))
+
+
+class TvWindowTests(unittest.TestCase):
+    def test_window_renames_checks_and_removes_channels(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(Path, "home", return_value=Path(directory)):
+            home = Path(directory)
+            media = home / "tv"
+            media.mkdir()
+            video = media / "show.ts"
+            video.write_bytes(b"\x47" + b"\0" * 376)
+            app = App()
+            app.update()
+            app.tv_channels = [
+                {"name": "Show", "source": "/data/leonida/tv/show.ts", "kind": "Local video",
+                 "status": "Ready", "local": str(video)},
+                {"name": "Live", "source": "https://example.com/live.m3u8", "kind": "Stream",
+                 "status": "OK"}]
+            app.save_tv_channels()
+            done = []
+
+            def walk(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from walk(child)
+
+            def inspect():
+                dialog = next(w for w in app.winfo_children() if isinstance(w, tk.Toplevel))
+                widgets = list(walk(dialog))
+                table = next(w for w in widgets if isinstance(w, ttk.Treeview))
+                self.assertEqual(len(table.get_children()), 2)
+                table.selection_set("0")
+                with patch("leonida_player_tool.simpledialog.askstring", return_value="Renamed"), \
+                        patch("leonida_player_tool.check_stream", return_value=("OK", ["test"])):
+                    next(w for w in widgets if isinstance(w, ttk.Button) and w["text"] == "Rename…").invoke()
+                    self.assertEqual(table.set("0", "name"), "Renamed")
+                    self.assertIn("Renamed", app.tv_playlist_path.read_text(encoding="utf-8"))
+                    next(w for w in widgets if isinstance(w, ttk.Button) and w["text"] == "Check all").invoke()
+                    self.assertEqual(table.set("0", "status"), "Ready")
+                    next(w for w in widgets if isinstance(w, ttk.Button) and w["text"] == "Remove").invoke()
+                self.assertEqual(len(app.tv_channels), 1)
+                done.append(True)
+                dialog.destroy()
+
+            app.show_tv_menu()
+            app.after_idle(inspect)
+            app.update()
+            self.assertTrue(done)
+            self.assertIn("Live", app.tv_playlist_path.read_text(encoding="utf-8"))
+            app.destroy()

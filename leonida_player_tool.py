@@ -11,7 +11,9 @@ import os
 import re
 import shutil
 import io
+import subprocess
 import tempfile
+import unicodedata
 import sys
 import tkinter as tk
 import urllib.parse
@@ -172,6 +174,173 @@ def safe_name(value):
     return value
 
 
+TV_PLAYLIST = "/data/leonida/tv.m3u"
+TV_MEDIA_DIR = "/data/leonida/tv"
+VIDEO_TYPES = (".mp4", ".m4v", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm",
+               ".mpg", ".mpeg", ".ts", ".m2ts", ".mts", ".vob", ".3gp", ".ogv")
+NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+
+def sanitize_media_name(value, extension=".ts", taken=()):
+    """Make an ASCII, console-safe media filename that is unique in its folder."""
+    value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+    value = re.sub(r"[^A-Za-z0-9 ._-]+", " ", value)
+    value = re.sub(r"\s+", " ", value).strip(" .-_")[:64].strip(" .-_")
+    reserved = {"CON", "PRN", "AUX", "NUL",
+                *(f"COM{number}" for number in range(1, 10)),
+                *(f"LPT{number}" for number in range(1, 10))}
+    if not value or value.upper() in reserved:
+        value = "TV channel"
+    existing = {name.casefold() for name in taken}
+    stem, number = value, 2
+    while (value + extension).casefold() in existing:
+        value = f"{stem} ({number})"
+        number += 1
+    return value + extension
+
+
+def ffmpeg_path(saved=""):
+    candidates = [Path(saved)] if saved else []
+    found = shutil.which("ffmpeg")
+    if found:
+        candidates.append(Path(found))
+    candidates.append(Path(__file__).resolve().parent / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"))
+    if os.environ.get("LOCALAPPDATA"):
+        local = Path(os.environ["LOCALAPPDATA"])
+        candidates.append(local / "Programs" / "ffmpeg" / "bin" / "ffmpeg.exe")
+        packages = local / "Microsoft" / "WinGet" / "Packages"
+        candidates.extend(sorted(packages.glob("Gyan.FFmpeg*/**/bin/ffmpeg.exe"), reverse=True))
+    candidates.extend((Path("C:/ffmpeg/bin/ffmpeg.exe"), Path("/usr/local/bin/ffmpeg"),
+                       Path("/opt/homebrew/bin/ffmpeg")))
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def probe_media(path, ffmpeg=None):
+    ffmpeg = ffmpeg or ffmpeg_path()
+    if ffmpeg is None:
+        raise RuntimeError("ffmpeg is not installed.")
+    result = subprocess.run(
+        [str(ffmpeg), "-hide_banner", "-nostdin", "-i", str(path)], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+    text = result.stderr
+    duration = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+    if not duration:
+        raise ValueError(f"Could not read media info for {Path(path).name}.")
+    video = re.search(r"Stream #\d+:\d+.*?: Video: (\w+).*?(\d{2,5})x(\d{2,5})", text)
+    audio = re.search(r"Stream #\d+:\d+.*?: Audio: (\w+)", text)
+    return {"duration": int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3]),
+            "video": video[1] if video else "", "width": int(video[2]) if video else 0,
+            "height": int(video[3]) if video else 0, "audio": audio[1] if audio else ""}
+
+
+def convert_for_tv(source, target, ffmpeg=None, progress=None):
+    """Convert a video to H.264/AAC MPEG-TS, copying the video when it already fits."""
+    ffmpeg = ffmpeg or ffmpeg_path()
+    if ffmpeg is None:
+        raise RuntimeError("ffmpeg is not installed.")
+    info = probe_media(source, ffmpeg)
+    if not info["video"]:
+        raise ValueError(f"{Path(source).name} has no video stream.")
+    copy_video = (info["video"] == "h264" and info["width"] <= 1920 and info["height"] <= 1080)
+    args = [str(ffmpeg), "-nostdin", "-hide_banner", "-y", "-i", str(source),
+            "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_chapters", "-1"]
+    if copy_video:
+        args += ["-c:v", "copy"]
+    else:
+        args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                 "-maxrate", "8M", "-bufsize", "16M", "-pix_fmt", "yuv420p", "-vf",
+                 r"scale=min(1920\,iw):min(1080\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2"]
+    args += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000", "-f", "mpegts", str(target)]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                               errors="replace", creationflags=NO_WINDOW)
+    tail = []
+    for line in process.stderr:
+        tail.append(line)
+        del tail[:-8]
+        stamp = re.search(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)", line)
+        if stamp and progress and info["duration"]:
+            seconds = int(stamp[1]) * 3600 + int(stamp[2]) * 60 + float(stamp[3])
+            progress(min(seconds / info["duration"], 1.0))
+    if process.wait() != 0:
+        target.unlink(missing_ok=True)
+        raise ValueError("ffmpeg could not convert this file:\n" + "".join(tail).strip())
+    result = probe_media(target, ffmpeg)
+    if result["video"] != "h264":
+        target.unlink(missing_ok=True)
+        raise ValueError("The converted file is not H.264 video.")
+    return target
+
+
+def parse_m3u(text):
+    channels, pending = [], None
+    for raw in text.lstrip("\ufeff").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.upper().startswith("#EXTINF"):
+            attrs = dict(re.findall(r'([\w-]+)="([^"]*)"', line))
+            pending = (attrs, line.rsplit(",", 1)[1].strip() if "," in line else "")
+        elif line.startswith("#"):
+            continue
+        else:
+            attrs, name = pending or ({}, "")
+            channels.append({"name": name or Path(urllib.parse.urlparse(line).path).stem or line,
+                             "source": line, "logo": attrs.get("tvg-logo", ""),
+                             "group": attrs.get("group-title", "Leonida TV")})
+            pending = None
+    return channels
+
+
+def render_m3u(channels):
+    lines = ["#EXTM3U"]
+    for channel in channels:
+        name = re.sub(r"[\r\n]+", " ", channel["name"]).strip() or "TV channel"
+        logo = channel.get("logo", "").replace('"', "'")
+        group = (channel.get("group") or "Leonida TV").replace('"', "'")
+        attrs = f' group-title="{group}"' + (f' tvg-logo="{logo}"' if logo else "")
+        lines += [f"#EXTINF:-1{attrs},{name}", channel["source"]]
+    return "\n".join(lines) + "\n"
+
+
+def check_stream(source, timeout=8):
+    """Return (status, notes) describing whether the TV menu can likely play an entry."""
+    parsed = urllib.parse.urlparse(source)
+    if parsed.scheme in ("", "file"):
+        return "Local", ["A console file path; it is verified when uploaded."]
+    if parsed.scheme not in ("http", "https"):
+        return "Maybe", [f"{parsed.scheme} is not documented; the TV menu supports HLS and MPEG-TS over HTTP."]
+    if parsed.path.lower().endswith(".mpd"):
+        return "Unsupported", ["DASH (.mpd) is not supported by the TV menu."]
+    request = urllib.request.Request(source, headers={"User-Agent": "LeonidaPlayerBuilder/1.0"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            content_type = response.headers.get_content_type()
+            data = response.read(64 * 1024)
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            return "Login", [f"The server answered {error.code}: it needs a login or blocks the request."]
+        return "Error", [f"The server answered HTTP {error.code}."]
+    except OSError as error:
+        return "Error", [f"Could not open the stream: {error}"]
+    text = data.decode("utf-8", "replace")
+    if text.lstrip("\ufeff").startswith("#EXTM3U"):
+        keys = re.findall(r"#EXT-X-KEY:([^\n]*)", text)
+        if any("METHOD=NONE" not in key for key in keys):
+            return "Encrypted", ["This HLS stream is encrypted; the TV menu cannot play it."]
+        codecs = " ".join(re.findall(r'CODECS="([^"]*)"', text, re.I)).lower()
+        if re.search(r"hvc1|hev1|dvh|av01|vp0?9", codecs):
+            return "Unsupported", ["The stream is not H.264; the TV menu plays H.264 video."]
+        return "OK", ["HLS playlist" + (f" ({codecs})" if codecs else "") + "."]
+    if (content_type == "video/mp2t" or parsed.path.lower().endswith((".ts", ".m2ts"))
+            or (len(data) > 377 and data[0] == 0x47 and data[188] == 0x47 and data[376] == 0x47)):
+        return "OK", ["MPEG-TS stream."]
+    if content_type.startswith("video/"):
+        return "Maybe", [f"{content_type} is not MPEG-TS or HLS; the TV menu plays those two."]
+    return "Maybe", [f"Unexpected content type {content_type}; could not confirm it is a video stream."]
+
+
 def write_cover(data, target):
     """Keep compatible images byte-for-byte; convert only when necessary."""
     output_format = "PNG" if target.suffix.lower() == ".png" else "JPEG"
@@ -224,6 +393,10 @@ class App(tk.Tk):
         self.last_output_dir = self.load_output_dir()
         self.upload_state_path = self.config_path.parent / "uploads.json"
         self.upload_state = self.load_upload_state()
+        self.tv_playlist_path = self.config_path.parent / "tv.m3u"
+        self.tv_media_dir = Path(self.saved_settings.get(
+            "tv_output_dir", Path.home() / "Documents" / "LeonidaTV"))
+        self.tv_channels = []
         if self.last_output_dir is None:
             self.last_output_dir = Path(self.saved_settings.get("output_dir", Path.home() / "Documents" / "LeonidaPlayer"))
         self.saved_host = self.saved_settings.get("ps5_host", "")
@@ -315,7 +488,8 @@ class App(tk.Tk):
         nav = tk.Frame(self, bg=bar, padx=14, pady=4)
         nav.pack(fill="x")
         tk.Label(nav, text="Build queue", fg=coral, bg=bar, font=("", 10, "bold")).pack(side="left", padx=(0, 12))
-        for text, cmd in (("Local builds", self.show_local_library), ("PS5 library", self.show_remote_library)):
+        for text, cmd in (("Local builds", self.show_local_library), ("PS5 library", self.show_remote_library),
+                          ("TV channels", self.show_tv_menu)):
             tk.Button(nav, text=text, command=cmd, relief="flat", bg=bar, fg=ink,
                       activebackground=panel, activeforeground=ink).pack(side="left")
 
@@ -1173,6 +1347,394 @@ class App(tk.Tk):
                     ftp.quit()
                 except Exception:
                     ftp.close()
+
+    def load_tv_channels(self):
+        try:
+            self.tv_channels = parse_m3u(self.tv_playlist_path.read_text(encoding="utf-8"))
+        except OSError:
+            self.tv_channels = []
+        return self.tv_channels
+
+    def save_tv_channels(self):
+        self.tv_playlist_path.parent.mkdir(parents=True, exist_ok=True)
+        self.tv_playlist_path.write_text(render_m3u(self.tv_channels), encoding="utf-8")
+
+    def tv_local_file(self, channel):
+        local = channel.get("local")
+        if local and Path(local).is_file():
+            return Path(local)
+        prefix = TV_MEDIA_DIR + "/"
+        source = channel.get("source", "")
+        if source.startswith(prefix):
+            return self.tv_media_dir / source[len(prefix):]
+        return Path(local) if local else None
+
+    def ftp_store_with_progress(self, ftp, local, dialog):
+        size = local.stat().st_size
+        sent = 0
+
+        def block(data):
+            nonlocal sent
+            sent += len(data)
+            self.tv_meter.configure(value=min(sent / max(size, 1), 1) * 100)
+            dialog.update_idletasks()
+
+        with local.open("rb") as stream:
+            ftp.storbinary(f"STOR {local.name}", stream, blocksize=256 * 1024, callback=block)
+
+    def show_tv_menu(self):
+        dialog = tk.Toplevel(self)
+        dialog.title("TV channels · Leonida MP3 Builder")
+        dialog.configure(bg="#14141e")
+        dialog.geometry("800x600")
+        dialog.minsize(640, 460)
+        dialog.transient(self)
+        bg, panel, bar, ink, coral = "#14141e", "#201d2a", "#24202f", "#f5eff2", "#ff9b90"
+        head = tk.Frame(dialog, bg=bar, padx=18, pady=12)
+        head.pack(fill="x")
+        tk.Label(head, text="LEONIDA   /   TV CHANNELS", fg="#ffaaa1", bg=bar).pack(anchor="w")
+        tk.Label(head, text="Custom TV channels", font=("Segoe UI", 17, "bold"), fg=ink, bg=bar).pack(anchor="w")
+        tk.Label(head, text=(f"The M3U playlist goes to {TV_PLAYLIST}. At a TV, hold L2 and go right past "
+                             "Weazel News to “Leonida M3U”."), fg="#c8bdce", bg=bar,
+                 wraplength=720, justify="left").pack(anchor="w")
+        tools = ttk.Frame(dialog, padding=(14, 10, 14, 4))
+        tools.pack(fill="x")
+        listing = ttk.Frame(dialog, padding=(14, 4))
+        listing.pack(fill="both", expand=True)
+        table = ttk.Treeview(listing, columns=("name", "source", "kind", "status"), show="headings",
+                             selectmode="browse", style="Library.Treeview")
+        for name, text, width in (("name", "Channel", 170), ("source", "Source", 300),
+                                  ("kind", "Type", 90), ("status", "Status", 105)):
+            table.heading(name, text=text, anchor="w")
+            table.column(name, width=width, anchor="w", stretch=name in ("name", "source"))
+        scroll = ttk.Scrollbar(listing, command=table.yview)
+        scroll.pack(side="right", fill="y")
+        table.configure(yscrollcommand=scroll.set)
+        table.pack(fill="both", expand=True)
+        details = tk.Label(dialog, text="Add a stream URL or a local video file.", bg=panel, fg="#c8bdce",
+                           anchor="w", justify="left", padx=12, pady=6, wraplength=750)
+        details.pack(fill="x", padx=14, pady=(6, 0))
+        self.tv_status = tk.StringVar(value="Ready")
+        self.tv_meter = ttk.Progressbar(dialog, style="Queue.Horizontal.TProgressbar")
+        self.tv_meter.pack(fill="x", padx=14, pady=(6, 2))
+        tk.Label(dialog, textvariable=self.tv_status, bg=bg, fg="#d9c6d3", anchor="w").pack(fill="x", padx=14)
+        converter = ttk.Frame(dialog, padding=(14, 0))
+        converter.pack(fill="x")
+        converter_label = ttk.Label(converter)
+        converter_label.pack(side="left")
+        footer = ttk.Frame(dialog, padding=(14, 8))
+        footer.pack(fill="x", side="bottom")
+
+        def selected():
+            rows = table.selection()
+            return int(rows[0]) if rows else None
+
+        def show_details(_event=None):
+            rows = table.selection()
+            if not rows:
+                details.configure(text="Add a stream URL or a local video file.")
+                return
+            channel = self.tv_channels[int(rows[0])]
+            local = self.tv_local_file(channel)
+            lines = [f"{channel.get('status', 'Not checked')}  ·  {channel['source']}"]
+            if local is not None:
+                lines.append(f"Local file: {local}")
+            details.configure(text="\n".join(lines + (channel.get("notes") or [])))
+
+        def refresh(select=None):
+            table.delete(*table.get_children())
+            for i, channel in enumerate(self.tv_channels):
+                kind = channel.get("kind") or ("Local video" if self.tv_local_file(channel) else "Stream")
+                table.insert("", "end", iid=str(i), values=(
+                    channel["name"], channel["source"], kind, channel.get("status", "Not checked")))
+            count.configure(text=f"{len(self.tv_channels)} channel(s)")
+            if select is not None and table.exists(str(select)):
+                table.selection_set(str(select))
+                table.see(str(select))
+            show_details()
+
+        def convert_choice():
+            exe = ffmpeg_path(self.saved_settings.get("ffmpeg", ""))
+            if exe is None:
+                messagebox.showinfo("ffmpeg is needed",
+                                    "Converting video needs ffmpeg.\n\nClick Install ffmpeg (or Locate… if "
+                                    "you already have it), then add the video again.", parent=dialog)
+            return exe
+
+        def add_stream():
+            url = simpledialog.askstring("Add stream channel", "HLS or MPEG-TS stream URL:", parent=dialog)
+            if not url or not url.strip():
+                return
+            url = url.strip()
+            name = re.sub(r"[_]+", " ", Path(urllib.parse.urlparse(url).path).stem) or "Stream channel"
+            self.tv_status.set(f"Checking {url}…")
+            dialog.update_idletasks()
+            status, notes = check_stream(url)
+            self.tv_channels.append({"name": name[:80], "source": url, "kind": "Stream",
+                                     "status": status, "notes": notes})
+            self.save_tv_channels()
+            refresh(len(self.tv_channels) - 1)
+            self.tv_status.set(f"{status}: {notes[0]}")
+
+        def add_local():
+            exe = convert_choice()
+            if exe is None:
+                return
+            paths = filedialog.askopenfilenames(
+                parent=dialog, title="Add videos to the TV playlist",
+                filetypes=[("Video files", " ".join("*" + ext for ext in VIDEO_TYPES)), ("All files", "*.*")])
+            if not paths:
+                return
+            self.tv_media_dir.mkdir(parents=True, exist_ok=True)
+            taken = {p.name for p in self.tv_media_dir.iterdir() if p.is_file()}
+            added, errors = 0, []
+            for path in paths:
+                path = Path(path)
+                name = sanitize_media_name(path.stem, ".ts", taken)
+                taken.add(name)
+                target = self.tv_media_dir / name
+                self.tv_status.set(f"Converting {path.name}…")
+                self.tv_meter.configure(value=0)
+                dialog.update_idletasks()
+
+                def report(ratio):
+                    self.tv_meter.configure(value=ratio * 100)
+                    dialog.update_idletasks()
+
+                try:
+                    convert_for_tv(path, target, exe, report)
+                except (OSError, ValueError, RuntimeError) as error:
+                    errors.append(f"{path.name}: {error}")
+                    continue
+                display = re.sub(r"[\r\n]+", " ", path.stem).strip()[:80] or target.stem
+                self.tv_channels.append({
+                    "name": display, "source": f"{TV_MEDIA_DIR}/{name}", "kind": "Local video",
+                    "status": "Ready", "local": str(target),
+                    "notes": ["H.264/AAC MPEG-TS, ready for the PS5."]})
+                added += 1
+                self.save_tv_channels()
+                refresh(len(self.tv_channels) - 1)
+            self.tv_meter.configure(value=100 if not errors else 0)
+            self.tv_status.set(f"Converted {added} video(s)" + (f" · {len(errors)} failed" if errors else ""))
+            if errors:
+                messagebox.showwarning("Some videos were not added", "\n".join(errors[:6]), parent=dialog)
+
+        def rename():
+            index = selected()
+            if index is None:
+                return
+            name = simpledialog.askstring("Rename channel", "Channel name:",
+                                          initialvalue=self.tv_channels[index]["name"], parent=dialog)
+            if name and name.strip():
+                self.tv_channels[index]["name"] = re.sub(r"[\r\n]+", " ", name).strip()[:80]
+                self.save_tv_channels()
+                refresh(index)
+
+        def remove():
+            index = selected()
+            if index is None:
+                return
+            channel = self.tv_channels.pop(index)
+            self.save_tv_channels()
+            refresh(min(index, len(self.tv_channels) - 1))
+            self.tv_status.set(f"Removed “{channel['name']}” from the playlist. Its media file was kept.")
+
+        def move(step):
+            index = selected()
+            if index is None or not 0 <= index + step < len(self.tv_channels):
+                return
+            self.tv_channels[index], self.tv_channels[index + step] = (
+                self.tv_channels[index + step], self.tv_channels[index])
+            self.save_tv_channels()
+            refresh(index + step)
+
+        def check_all():
+            for n, channel in enumerate(self.tv_channels):
+                self.tv_status.set(f"Checking {n + 1} of {len(self.tv_channels)}: {channel['name']}")
+                self.tv_meter.configure(value=n / len(self.tv_channels) * 100)
+                dialog.update_idletasks()
+                local = self.tv_local_file(channel)
+                if channel["source"].startswith(("http://", "https://")):
+                    channel["status"], channel["notes"] = check_stream(channel["source"])
+                elif local is not None and local.is_file():
+                    channel["status"], channel["notes"] = "Ready", [f"Local file: {local}"]
+                else:
+                    channel["status"], channel["notes"] = "On console", [
+                        f"No local copy; the playlist points to {channel['source']}."]
+                table.set(str(n), "status", channel["status"])
+            self.tv_meter.configure(value=100)
+            self.tv_status.set("Playlist checked.")
+            show_details()
+
+        def upload():
+            if not self.tv_channels:
+                messagebox.showinfo("TV channels", "Add at least one channel first.", parent=dialog)
+                return
+            host = self.host.get().strip()
+            if not host:
+                self.settings()
+                host = self.host.get().strip()
+            if not host:
+                return
+            local_files = [f for f in (self.tv_local_file(c) for c in self.tv_channels) if f is not None]
+            missing = [f.name for f in local_files if not f.is_file()]
+            if missing:
+                messagebox.showerror("TV media missing",
+                                     "These local videos are missing:\n" + "\n".join(missing[:8]),
+                                     parent=dialog)
+                return
+            user, password = self.login.get("username", ""), self.login.get("password", "")
+            self.tv_status.set(f"Connecting to {host}:{self.port}…")
+            dialog.update_idletasks()
+            try:
+                with self.ftp_login(host, user, password, self.port) as ftp:
+                    ftp.cwd("/data/leonida")
+                    sent = 0
+                    if local_files:
+                        try:
+                            ftp.mkd(TV_MEDIA_DIR)
+                        except ftplib.error_perm:
+                            pass
+                        ftp.cwd(TV_MEDIA_DIR)
+                        for n, local in enumerate(local_files, 1):
+                            try:
+                                remote_size = ftp.size(local.name)
+                            except ftplib.error_perm:
+                                remote_size = None
+                            if remote_size == local.stat().st_size:
+                                continue
+                            self.tv_status.set(f"Uploading {n}/{len(local_files)}: {local.name}")
+                            self.ftp_store_with_progress(ftp, local, dialog)
+                            sent += 1
+                        ftp.cwd("/data/leonida")
+                    ftp.storbinary("STOR tv.m3u",
+                                   io.BytesIO(render_m3u(self.tv_channels).encode("utf-8")))
+                self.tv_meter.configure(value=100)
+                self.tv_status.set(f"Uploaded tv.m3u · {sent} video(s) sent, "
+                                   f"{len(local_files) - sent} already on the PS5.")
+            except Exception as error:
+                self.tv_status.set("Upload failed.")
+                messagebox.showerror("TV upload failed", str(error), parent=dialog)
+
+        def download():
+            host = self.host.get().strip()
+            if not host:
+                self.settings()
+                host = self.host.get().strip()
+            if not host:
+                return
+            user, password = self.login.get("username", ""), self.login.get("password", "")
+            self.tv_status.set(f"Reading tv.m3u from {host}…")
+            dialog.update_idletasks()
+            try:
+                with self.ftp_login(host, user, password, self.port) as ftp:
+                    ftp.cwd("/data/leonida")
+                    data = io.BytesIO()
+                    ftp.retrbinary("RETR tv.m3u", data.write)
+                channels = parse_m3u(data.getvalue().decode("utf-8", "replace"))
+            except Exception as error:
+                messagebox.showerror("TV playlist download failed", str(error), parent=dialog)
+                return
+            if not channels:
+                messagebox.showinfo("TV channels", "The PS5 playlist is empty.", parent=dialog)
+                return
+            if self.tv_channels and not messagebox.askyesno(
+                    "Replace playlist?", f"Replace the {len(self.tv_channels)} local channel(s) "
+                    f"with {len(channels)} from the PS5?", parent=dialog):
+                return
+            self.tv_channels = channels
+            self.save_tv_channels()
+            refresh(0)
+            self.tv_status.set(f"Downloaded {len(channels)} channel(s) from the PS5.")
+
+        def open_file():
+            path = filedialog.askopenfilename(
+                parent=dialog, title="Open an M3U playlist",
+                filetypes=[("M3U playlist", "*.m3u *.m3u8"), ("All files", "*.*")])
+            if not path:
+                return
+            try:
+                channels = parse_m3u(Path(path).read_text(encoding="utf-8"))
+            except OSError as error:
+                messagebox.showerror("Could not open playlist", str(error), parent=dialog)
+                return
+            if not channels:
+                messagebox.showinfo("Empty playlist", "No channels were found in that file.", parent=dialog)
+                return
+            if self.tv_channels and not messagebox.askyesno(
+                    "Replace playlist?", f"Replace the current {len(self.tv_channels)} channel(s) with "
+                    f"{len(channels)} from {Path(path).name}?", parent=dialog):
+                return
+            self.tv_channels = channels
+            self.save_tv_channels()
+            refresh(0)
+
+        def save_as():
+            path = filedialog.asksaveasfilename(
+                parent=dialog, title="Save the TV playlist", defaultextension=".m3u",
+                initialfile="tv.m3u", filetypes=[("M3U playlist", "*.m3u")])
+            if path:
+                Path(path).write_text(render_m3u(self.tv_channels), encoding="utf-8")
+                self.tv_status.set(f"Saved {Path(path).name}.")
+
+        def choose_folder():
+            path = filedialog.askdirectory(parent=dialog, initialdir=self.tv_media_dir,
+                                           title="Choose where TV videos are kept")
+            if path:
+                self.tv_media_dir = Path(path)
+                self.saved_settings["tv_output_dir"] = str(self.tv_media_dir)
+                self.save_settings()
+                folder.configure(text=f"Media folder: {self.tv_media_dir.name}")
+
+        def install_ffmpeg():
+            if not messagebox.askyesno(
+                    "Install ffmpeg", "Install ffmpeg now with winget?\n\nA console window shows the "
+                    "progress. When it finishes, add your video again.", parent=dialog):
+                return
+            try:
+                subprocess.Popen(["winget", "install", "--id", "Gyan.FFmpeg", "-e",
+                                  "--accept-source-agreements", "--accept-package-agreements"],
+                                 creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            except OSError as error:
+                messagebox.showerror("Could not start winget", str(error), parent=dialog)
+
+        def locate_ffmpeg():
+            path = filedialog.askopenfilename(
+                parent=dialog, title="Choose ffmpeg",
+                filetypes=[("ffmpeg", "ffmpeg.exe ffmpeg"), ("All files", "*.*")])
+            if path:
+                self.saved_settings["ffmpeg"] = path
+                self.save_settings()
+                refresh_converter()
+
+        def refresh_converter():
+            exe = ffmpeg_path(self.saved_settings.get("ffmpeg", ""))
+            converter_label.configure(text=f"Video converter: {exe}" if exe else "Video converter: ffmpeg not found")
+            install.state(["disabled"] if exe else ["!disabled"])
+
+        install = ttk.Button(converter, text="Install ffmpeg", command=install_ffmpeg)
+        install.pack(side="right")
+        ttk.Button(converter, text="Locate…", command=locate_ffmpeg).pack(side="right", padx=4)
+
+        for text, command in (("＋ Stream…", add_stream), ("＋ Local video…", add_local),
+                              ("Rename…", rename), ("Remove", remove),
+                              ("↑", lambda: move(-1)), ("↓", lambda: move(1)),
+                              ("Check all", check_all)):
+            ttk.Button(tools, text=text, command=command).pack(side="left", padx=(0, 5))
+        count = ttk.Label(tools)
+        count.pack(side="right")
+        folder = ttk.Button(footer, text=f"Media folder: {self.tv_media_dir.name}", command=choose_folder)
+        folder.pack(side="left")
+        ttk.Button(footer, text="Upload to PS5", style="Accent.TButton",
+                   command=upload).pack(side="right")
+        ttk.Button(footer, text="Download from PS5", command=download).pack(side="right", padx=5)
+        ttk.Button(footer, text="Save as…", command=save_as).pack(side="right")
+        ttk.Button(footer, text="Open…", command=open_file).pack(side="right", padx=5)
+        table.bind("<<TreeviewSelect>>", show_details)
+        if not self.tv_channels:
+            self.load_tv_channels()
+        refresh(0)
+        refresh_converter()
 
     def show_local_library(self):
         root = self.last_output_dir
