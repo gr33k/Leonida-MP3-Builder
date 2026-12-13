@@ -419,8 +419,8 @@ class App(tk.Tk):
                 tkfont.nametofont(name).configure(family="Segoe UI", size=10)
         icon = Path(__file__).resolve().parent / "assets" / "leonida.ico"
         with Image.open(icon) as artwork:
-            self.brand = ImageTk.PhotoImage(artwork.resize((32, 32), Image.Resampling.LANCZOS))
-            self.caption_icon = ImageTk.PhotoImage(artwork.resize((16, 16), Image.Resampling.LANCZOS))
+            self.brand = ImageTk.PhotoImage(artwork.resize((32, 32), Image.Resampling.LANCZOS), master=self)
+            self.caption_icon = ImageTk.PhotoImage(artwork.resize((16, 16), Image.Resampling.LANCZOS), master=self)
             self.iconphoto(True, self.brand, self.caption_icon)
             self.iconphoto(False, self.brand, self.caption_icon)
         self.title("Leonida MP3 Builder")
@@ -1588,6 +1588,7 @@ class App(tk.Tk):
         tk.Label(head, text="LEONIDA   /   TV CHANNELS", fg="#ffaaa1", bg=bar).pack(anchor="w")
         title_row = tk.Frame(head, bg=bar)
         title_row.pack(anchor="w")
+        tk.Label(title_row, image=self.brand, bg=bar).pack(side="left", padx=(0, 8))
         tk.Label(title_row, text="Custom TV channels", font=("Segoe UI", 17, "bold"),
                  fg=ink, bg=bar).pack(side="left")
         count = tk.Label(title_row, text="0 channels", bg="#3a2a38", fg="#ffc4ba", padx=8, pady=1)
@@ -1626,8 +1627,8 @@ class App(tk.Tk):
         converter.grid(row=7, column=0, sticky="ew")
         converter_label = ttk.Label(converter)
         converter_label.pack(side="left")
-        ttk.Separator(dialog).grid(row=8, column=0, sticky="ew", pady=(8, 0))
-        footer = ttk.Frame(dialog, padding=(14, 8))
+        ttk.Separator(dialog).grid(row=8, column=0, sticky="ew")
+        footer = tk.Frame(dialog, bg=bar, padx=14, pady=8)
         footer.grid(row=9, column=0, sticky="ew")
 
         def selected():
@@ -1994,17 +1995,21 @@ class App(tk.Tk):
             self.show_remote_tv_library()
             refresh()
 
-        first_row = ttk.Frame(footer)
+        first_row = tk.Frame(footer, bg=bar)
         first_row.pack(fill="x")
         ttk.Button(first_row, text="Open…", command=open_file).pack(side="left")
         ttk.Button(first_row, text="Save as…", command=save_as).pack(side="left", padx=5)
         ttk.Button(first_row, text="Check all", command=check_all).pack(side="left")
         ttk.Button(first_row, text="Close", command=dialog.destroy).pack(side="right")
-        second_row = ttk.Frame(footer)
-        second_row.pack(fill="x", pady=(6, 0))
-        folder = ttk.Button(second_row, text=f"Media folder: {self.tv_media_dir.name}", command=choose_folder)
+        second_row = tk.Frame(footer, bg=bar)
+        second_row.pack(fill="x", pady=(7, 0))
+        folder = tk.Button(second_row, text=f"Media folder: {self.tv_media_dir.name}", command=choose_folder,
+                           bg=bar, fg=ink, activebackground=panel, activeforeground=ink,
+                           relief="flat", borderwidth=0, cursor="hand2", padx=2)
         folder.pack(side="left")
-        ttk.Button(second_row, text="PS5 TV library…", command=manage_remote).pack(side="left", padx=5)
+        tk.Button(second_row, text="PS5 TV library…", command=manage_remote, bg=bar, fg=ink,
+                  activebackground=panel, activeforeground=ink, relief="flat", borderwidth=0,
+                  cursor="hand2", padx=6).pack(side="left", padx=6)
         ttk.Button(second_row, text="Upload to PS5", style="Accent.TButton",
                    command=upload).pack(side="right")
         ttk.Button(second_row, text="Download from PS5", command=download).pack(side="right", padx=5)

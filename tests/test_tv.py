@@ -158,7 +158,7 @@ class RemoteTvLibraryTests(unittest.TestCase):
                 next(w for w in widgets if isinstance(w, ttk.Button) and w["text"] == "Close").invoke()
 
             app.show_tv_menu()
-            library_button = next(w for w in walk(app) if isinstance(w, ttk.Button)
+            library_button = next(w for w in walk(app) if w.winfo_class() in ("TButton", "Button")
                                   and w["text"] == "PS5 TV library…")
             with patch.object(app, "ftp_login", return_value=ftp):
                 app.after(200, interact)
