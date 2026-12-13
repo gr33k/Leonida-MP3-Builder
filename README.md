@@ -9,9 +9,9 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/gr33k/Leonida-MP3-Builder/releases/download/v0.1.0/Leonida.MP3.Builder.exe">Download for Windows</a></strong>
+  <strong><a href="https://github.com/gr33k/Leonida-MP3-Builder/releases/download/v0.2.0/Leonida.MP3.Builder.exe">Download for Windows</a></strong>
   &nbsp;·&nbsp; <a href="https://github.com/gr33k/Leonida-MP3-Builder/wiki/User-Manual">User manual</a>
-  &nbsp;·&nbsp; <a href="https://github.com/gr33k/Leonida-MP3-Builder/releases/tag/v0.1.0">Release files</a>
+  &nbsp;·&nbsp; <a href="https://github.com/gr33k/Leonida-MP3-Builder/releases/tag/v0.2.0">Release files</a>
 </p>
 
 ![Leonida MP3 Builder on Windows with 15 tracks queued, 2Pac’s Hit Em Up Single Version selected, and the Build + upload split button](assets/build-queue.png)
