@@ -1574,44 +1574,61 @@ class App(tk.Tk):
         dialog = tk.Toplevel(self)
         dialog.title("TV channels · Leonida MP3 Builder")
         dialog.configure(bg="#14141e")
-        dialog.geometry("860x620")
+        width, height = 880, 640
+        x = self.winfo_rootx() + max((self.winfo_width() - width) // 2, 0)
+        y = self.winfo_rooty() + max((self.winfo_height() - height) // 2, 0)
+        dialog.geometry(f"{width}x{height}+{x}+{y}")
         dialog.minsize(700, 500)
         dialog.transient(self)
         bg, panel, bar, ink, coral = "#14141e", "#201d2a", "#24202f", "#f5eff2", "#ff9b90"
+        dialog.columnconfigure(0, weight=1)
+        dialog.rowconfigure(3, weight=1)
         head = tk.Frame(dialog, bg=bar, padx=18, pady=12)
-        head.pack(fill="x")
+        head.grid(row=0, column=0, sticky="ew")
         tk.Label(head, text="LEONIDA   /   TV CHANNELS", fg="#ffaaa1", bg=bar).pack(anchor="w")
-        tk.Label(head, text="Custom TV channels", font=("Segoe UI", 17, "bold"), fg=ink, bg=bar).pack(anchor="w")
+        title_row = tk.Frame(head, bg=bar)
+        title_row.pack(anchor="w")
+        tk.Label(title_row, text="Custom TV channels", font=("Segoe UI", 17, "bold"),
+                 fg=ink, bg=bar).pack(side="left")
+        count = tk.Label(title_row, text="0 channels", bg="#3a2a38", fg="#ffc4ba", padx=8, pady=1)
+        count.pack(side="left", padx=8, pady=(5, 0))
         tk.Label(head, text=(f"The M3U playlist goes to {TV_PLAYLIST}. At a TV, hold L2 and go right past "
                              "Weazel News to “Leonida M3U”."), fg="#c8bdce", bg=bar,
-                 wraplength=720, justify="left").pack(anchor="w")
+                 wraplength=780, justify="left").pack(anchor="w")
         tools = ttk.Frame(dialog, padding=(14, 10, 14, 4))
-        tools.pack(fill="x")
+        tools.grid(row=1, column=0, sticky="ew")
+        ttk.Separator(dialog).grid(row=2, column=0, sticky="ew")
         listing = ttk.Frame(dialog, padding=(14, 4))
-        listing.pack(fill="both", expand=True)
+        listing.grid(row=3, column=0, sticky="nsew")
         table = ttk.Treeview(listing, columns=("name", "source", "kind", "status"), show="headings",
                              selectmode="browse", style="Library.Treeview")
-        for name, text, width in (("name", "Channel", 170), ("source", "Source", 300),
-                                  ("kind", "Type", 90), ("status", "Status", 105)):
+        for name, text, width in (("name", "Channel", 180), ("source", "Source", 330),
+                                  ("kind", "Type", 95), ("status", "Status", 110)):
             table.heading(name, text=text, anchor="w")
             table.column(name, width=width, anchor="w", stretch=name in ("name", "source"))
         scroll = ttk.Scrollbar(listing, command=table.yview)
         scroll.pack(side="right", fill="y")
         table.configure(yscrollcommand=scroll.set)
         table.pack(fill="both", expand=True)
+        table.tag_configure("stripe", background="#191822")
+        table.tag_configure("good", foreground="#9de1ce")
+        table.tag_configure("warn", foreground="#ffd28c")
+        table.tag_configure("bad", foreground="#ff9b90")
         details = tk.Label(dialog, text="Add a stream URL or a local video file.", bg=panel, fg="#c8bdce",
-                           anchor="w", justify="left", padx=12, pady=6, wraplength=750)
-        details.pack(fill="x", padx=14, pady=(6, 0))
+                           anchor="w", justify="left", padx=12, pady=6, wraplength=800)
+        details.grid(row=4, column=0, sticky="ew", padx=14, pady=(6, 0))
         self.tv_status = tk.StringVar(value="Ready")
         self.tv_meter = ttk.Progressbar(dialog, style="Queue.Horizontal.TProgressbar")
-        self.tv_meter.pack(fill="x", padx=14, pady=(6, 2))
-        tk.Label(dialog, textvariable=self.tv_status, bg=bg, fg="#d9c6d3", anchor="w").pack(fill="x", padx=14)
+        self.tv_meter.grid(row=5, column=0, sticky="ew", padx=14, pady=(6, 2))
+        tk.Label(dialog, textvariable=self.tv_status, bg=bg, fg="#d9c6d3",
+                 anchor="w").grid(row=6, column=0, sticky="ew", padx=14)
         converter = ttk.Frame(dialog, padding=(14, 0))
-        converter.pack(fill="x")
+        converter.grid(row=7, column=0, sticky="ew")
         converter_label = ttk.Label(converter)
         converter_label.pack(side="left")
+        ttk.Separator(dialog).grid(row=8, column=0, sticky="ew", pady=(8, 0))
         footer = ttk.Frame(dialog, padding=(14, 8))
-        footer.pack(fill="x", side="bottom")
+        footer.grid(row=9, column=0, sticky="ew")
 
         def selected():
             rows = table.selection()
@@ -1633,9 +1650,13 @@ class App(tk.Tk):
             table.delete(*table.get_children())
             for i, channel in enumerate(self.tv_channels):
                 kind = channel.get("kind") or ("Local video" if self.tv_local_file(channel) else "Stream")
-                table.insert("", "end", iid=str(i), values=(
-                    channel["name"], channel["source"], kind, channel.get("status", "Not checked")))
-            count.configure(text=f"{len(self.tv_channels)} channel(s)")
+                status = channel.get("status", "Not checked")
+                tone = ("good" if status in ("Ready", "OK") else
+                        "warn" if status in ("Maybe", "On console", "Local", "Not checked") else "bad")
+                table.insert("", "end", iid=str(i), values=(channel["name"], channel["source"], kind, status),
+                             tags=(("stripe",) if i % 2 else ()) + (tone,))
+            total = len(self.tv_channels)
+            count.configure(text=f"{total} channel{'s' if total != 1 else ''}")
             if select is not None and table.exists(str(select)):
                 table.selection_set(str(select))
                 table.see(str(select))
@@ -1803,7 +1824,7 @@ class App(tk.Tk):
                 if channel["source"].startswith(("http://", "https://")):
                     channel["status"], channel["notes"] = check_stream(channel["source"])
                 elif local is not None and local.is_file():
-                    channel["status"], channel["notes"] = "Ready", [f"Local file: {local}"]
+                    channel["status"], channel["notes"] = "Ready", ["Found on this PC."]
                 else:
                     channel["status"], channel["notes"] = "On console", [
                         f"No local copy; the playlist points to {channel['source']}."]
@@ -1963,12 +1984,11 @@ class App(tk.Tk):
         ttk.Button(converter, text="Locate…", command=locate_ffmpeg).pack(side="right", padx=4)
 
         for text, command in (("＋ Stream", add_stream), ("＋ Video", add_local),
-                              ("＋ Folder", add_folder), ("Rename", rename), ("Remove", remove),
-                              ("↑", lambda: move(-1)), ("↓", lambda: move(1)),
-                              ("Check all", check_all)):
+                              ("＋ Folder", add_folder)):
             ttk.Button(tools, text=text, command=command).pack(side="left", padx=(0, 5))
-        count = ttk.Label(tools)
-        count.pack(side="right")
+        for text, command in (("↓", lambda: move(1)), ("↑", lambda: move(-1)),
+                              ("Remove", remove), ("Rename", rename)):
+            ttk.Button(tools, text=text, command=command).pack(side="right", padx=(5, 0))
 
         def manage_remote():
             self.show_remote_tv_library()
@@ -1978,6 +1998,7 @@ class App(tk.Tk):
         first_row.pack(fill="x")
         ttk.Button(first_row, text="Open…", command=open_file).pack(side="left")
         ttk.Button(first_row, text="Save as…", command=save_as).pack(side="left", padx=5)
+        ttk.Button(first_row, text="Check all", command=check_all).pack(side="left")
         ttk.Button(first_row, text="Close", command=dialog.destroy).pack(side="right")
         second_row = ttk.Frame(footer)
         second_row.pack(fill="x", pady=(6, 0))
@@ -1988,6 +2009,10 @@ class App(tk.Tk):
                    command=upload).pack(side="right")
         ttk.Button(second_row, text="Download from PS5", command=download).pack(side="right", padx=5)
         table.bind("<<TreeviewSelect>>", show_details)
+        table.bind("<Double-1>", lambda _event: rename())
+        dialog.bind("<Delete>", lambda _event: remove())
+        dialog.bind("<Control-o>", lambda _event: open_file())
+        dialog.bind("<Control-s>", lambda _event: save_as())
         if not self.tv_channels:
             self.load_tv_channels()
         refresh(0)
